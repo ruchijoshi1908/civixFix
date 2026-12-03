@@ -29,7 +29,16 @@ def _band_for(score: int) -> str:
 def _ensure_aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
-def compute_priority(*, severity_hint: int, complaint_count: int, location_importance: int, created_at: datetime, category: str, has_verified_image_evidence: bool = False) -> PriorityResult:
+def compute_priority(
+    *,
+    severity_hint: int,
+    complaint_count: int,
+    location_importance: int,
+    created_at: datetime,
+    category: str,
+    has_verified_image_evidence: bool = False,
+    community_support_count: int = 0,
+) -> PriorityResult:
     factors = []
     severity_points = round((severity_hint / 5) * 30)
     factors.append(PriorityFactor("severity", "Reported severity", severity_points, 30, f'Complaint language scored {severity_hint}/5 on severity cues (e.g. "huge", "dangerous", "blocked").'))
@@ -50,5 +59,22 @@ def compute_priority(*, severity_hint: int, complaint_count: int, location_impor
         reasons.append("supported by verified photo evidence")
     impact_points = min(10, impact_points)
     factors.append(PriorityFactor("public_impact", "Public impact bonus", impact_points, 10, "; ".join(reasons) if reasons else "No additional impact signals detected."))
+    participant_count = max(complaint_count, 1) + max(community_support_count, 0)
+    population_points = min(10, (participant_count - 1) * 3)
+    factors.append(
+        PriorityFactor(
+            "affected_population",
+            "Affected population signal",
+            population_points,
+            10,
+            (
+                f"{participant_count} distinct report/support participants indicate "
+                "broader local impact; this is a conservative civic-priority signal, "
+                "not a validated population estimate."
+                if participant_count > 1
+                else "Only one report/support participant has been recorded."
+            ),
+        )
+    )
     total = min(100, sum(f.points for f in factors))
     return PriorityResult(total=total, band=_band_for(total), factors=factors)

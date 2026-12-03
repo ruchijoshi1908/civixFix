@@ -1,5 +1,6 @@
 import shutil
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, List
 
@@ -10,17 +11,91 @@ from sqlalchemy.orm import Session, joinedload
 from .. import models, schemas
 from ..database import get_db
 from ..config import UPLOAD_DIR
+from ..ai.classifier import classifier
 from ..ai.pipeline import run_triage
 from ..ai.location import extract_location
 from ..ai.image_analysis import analyze_image
 from ..ai.evidence_matching import compare_evidence
+from ..ai.duplicate import find_duplicates
 from ..security import get_current_user, require_roles
 from ..worker_routing import fill_queue_for_category, refresh_worker_status
+from ..department_mapping import department_for_category
 
 router = APIRouter(prefix="/complaints", tags=["complaints"])
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/jpg"}
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 MAX_REVIEW_LENGTH = 500
+
+
+@router.post("/classify", response_model=schemas.ComplaintClassificationOut)
+def classify_complaint(
+    payload: schemas.ComplaintClassificationRequest,
+    current_user: models.User = Depends(require_roles(models.Role.CITIZEN.value)),
+):
+    result = classifier.classify(payload.raw_text, language_hint=payload.language)
+    uncertain = result.confidence < 0.45
+    return schemas.ComplaintClassificationOut(
+        category=result.category,
+        confidence=result.confidence,
+        key_terms=result.key_terms,
+        severity_hint=result.severity_hint,
+        language_code=result.language_code,
+        language_name=result.language_name,
+        language_confidence=result.language_confidence,
+        classification_method=result.classification_method,
+        uncertain=uncertain,
+        review_reason=(
+            "AI confidence is below the review threshold. A human can review or correct this category."
+            if uncertain
+            else None
+        ),
+    )
+
+
+@router.post("/duplicate-suggestions")
+def duplicate_suggestions(
+    payload: schemas.ComplaintClassificationRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.CITIZEN.value)),
+):
+    category = payload.category
+    if category is None:
+        category = classifier.classify(
+            payload.raw_text,
+            language_hint=payload.language,
+        ).category
+    valid_categories = {item.value for item in models.IssueCategory}
+    if category not in valid_categories:
+        raise HTTPException(422, "Choose a supported civic issue category.")
+
+    candidates = [
+        {
+            "id": item.id,
+            "complaint_code": item.complaint_code,
+            "raw_text": item.raw_text,
+            "category": item.category,
+            "latitude": item.latitude,
+            "longitude": item.longitude,
+            "civic_issue_id": item.civic_issue_id,
+        }
+        for item in db.query(models.Complaint).filter(
+            models.Complaint.category == category,
+            models.Complaint.civic_issue_id.is_not(None),
+        ).all()
+    ]
+    result = find_duplicates(
+        payload.raw_text,
+        category,
+        payload.latitude,
+        payload.longitude,
+        candidates,
+    )
+    return {
+        "category": category,
+        "suggestions": [vars(match) for match in result.all_matches],
+        "probable_duplicate": result.is_duplicate,
+        "best_match": vars(result.best_match) if result.best_match else None,
+    }
 
 
 def _save_upload(file: UploadFile, prefix: str = "") -> str:
@@ -78,6 +153,7 @@ def _mark_issue_resolved(
     if issue.status != models.IssueStatus.RESOLVED.value:
         old_status = issue.status
         issue.status = models.IssueStatus.RESOLVED.value
+        complaint.status = models.ComplaintStatus.RESOLVED.value
         issue.resolved_at = datetime.now(timezone.utc)
         db.add(
             models.StatusHistory(
@@ -204,6 +280,7 @@ def _load_complaint_for_response(db: Session, complaint_id: int):
 def create_complaint(
     raw_text: str = Form(...),
     language: Optional[str] = Form(None),
+    selected_category: Optional[str] = Form(None),
     citizen_name: Optional[str] = Form(None),
     citizen_phone: Optional[str] = Form(None),
     latitude: Optional[float] = Form(None),
@@ -218,6 +295,10 @@ def create_complaint(
     raw_text = raw_text.strip()
     if len(raw_text) < 8:
         raise HTTPException(400, "Please describe the issue in a bit more detail.")
+    if selected_category is not None and selected_category not in {
+        category.value for category in models.IssueCategory
+    }:
+        raise HTTPException(422, "Choose a supported civic issue category.")
     if photo_capture_mode != "live_camera":
         raise HTTPException(400, "CivicFix accepts only live camera photos for complaint evidence.")
 
@@ -242,7 +323,21 @@ def create_complaint(
     )
     db.add(complaint)
     db.flush()
-    triage = run_triage(db, complaint, language_hint=language)
+    triage = run_triage(
+        db,
+        complaint,
+        language_hint=language,
+        selected_category=selected_category,
+    )
+    from ..notifications import add_notification
+    add_notification(
+        db,
+        recipient_id=current_user.id,
+        civic_issue_id=triage["issue"].id,
+        kind="complaint_submitted",
+        title="Complaint submitted",
+        message=f"Your report is recorded as {triage['issue'].issue_code}.",
+    )
 
     _validate_image_file(image)
     saved_path = _save_upload(image)
@@ -299,6 +394,7 @@ def create_complaint(
     sla_record = triage["sla_record"]
     return schemas.ComplaintSubmitResponse(
         complaint=schemas.ComplaintOut.model_validate(complaint),
+        predicted_category=triage.get("predicted_category"),
         civic_issue_code=issue.issue_code,
         civic_issue_id=issue.id,
         priority_score=issue.priority_score,
@@ -364,6 +460,238 @@ def list_my_complaints(
         .order_by(models.Complaint.created_at.desc())
         .all()
     )
+
+
+@router.post("/{complaint_code}/support")
+def support_complaint(
+    complaint_code: str,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.CITIZEN.value)),
+):
+    complaint = (
+        db.query(models.Complaint)
+        .filter(models.Complaint.complaint_code == complaint_code)
+        .first()
+    )
+    if not complaint:
+        raise HTTPException(404, "Complaint not found")
+    if not complaint.civic_issue_id:
+        raise HTTPException(400, "This report is not linked to a civic case.")
+
+    existing = (
+        db.query(models.CommunitySupport)
+        .filter(
+            models.CommunitySupport.civic_issue_id == complaint.civic_issue_id,
+            models.CommunitySupport.citizen_id == current_user.id,
+        )
+        .first()
+    )
+    if existing is None:
+        db.add(
+            models.CommunitySupport(
+                civic_issue_id=complaint.civic_issue_id,
+                citizen_id=current_user.id,
+            )
+        )
+    db.commit()
+    count = (
+        db.query(models.CommunitySupport)
+        .filter(models.CommunitySupport.civic_issue_id == complaint.civic_issue_id)
+        .count()
+    )
+    issue = db.get(models.CivicIssue, complaint.civic_issue_id)
+    if issue:
+        from ..ai.priority import compute_priority
+        merged_complaints = (
+            db.query(models.Complaint)
+            .filter(models.Complaint.civic_issue_id == issue.id)
+            .all()
+        )
+        max_severity = max(
+            (item.severity_hint or 2 for item in merged_complaints),
+            default=2,
+        )
+        location_importance = (
+            issue.location.location_importance if issue.location else 0
+        ) if issue.location_id else 0
+        priority = compute_priority(
+            severity_hint=max_severity,
+            complaint_count=issue.complaint_count,
+            location_importance=location_importance,
+            created_at=issue.created_at,
+            category=issue.category,
+            community_support_count=count,
+        )
+        issue.priority_score = priority.total
+        issue.priority_band = priority.band
+        issue.priority_breakdown = priority.as_list()
+        db.add(models.ActivityRecord(
+            civic_issue_id=issue.id,
+            action="Priority recalculated",
+            previous_value=None,
+            new_value=f"{priority.band} · {priority.total}",
+            actor=current_user.name,
+            reason="Community support added to the affected-population priority signal.",
+        ))
+    db.commit()
+    return {"supported": True, "support_count": count}
+
+
+@router.post("/{complaint_code}/verify-resolution", response_model=schemas.ComplaintOut)
+def verify_resolution(
+    complaint_code: str,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.CITIZEN.value)),
+):
+    complaint = (
+        db.query(models.Complaint)
+        .filter(models.Complaint.complaint_code == complaint_code)
+        .first()
+    )
+    if not complaint:
+        raise HTTPException(404, "Complaint not found")
+    if complaint.citizen_id != current_user.id:
+        raise HTTPException(403, "You can only verify your own complaint.")
+    issue = complaint.civic_issue
+    if not issue or issue.status != models.IssueStatus.AWAITING_VERIFICATION.value:
+        raise HTTPException(400, "This complaint is not awaiting citizen verification.")
+
+    old_status = issue.status
+    issue.status = models.IssueStatus.RESOLVED.value
+    issue.resolved_at = datetime.now(timezone.utc)
+    if issue.sla_record:
+        sla_utils.mark_resolved(issue.sla_record)
+    db.add(models.StatusHistory(
+        civic_issue_id=issue.id,
+        from_status=old_status,
+        to_status=issue.status,
+        changed_by=current_user.name,
+        note="Citizen verified the resolution.",
+    ))
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Citizen verification",
+        previous_value=old_status,
+        new_value=issue.status,
+        actor=current_user.name,
+        reason="Citizen confirmed that the issue was resolved.",
+    ))
+    _sync_issue_complaints(issue)
+    from ..notifications import notify_issue_citizens
+    notify_issue_citizens(
+        db,
+        issue,
+        kind="resolution_verified",
+        title="Resolution verified",
+        message=f"{issue.issue_code} was verified as resolved.",
+    )
+    db.commit()
+    refreshed = _load_complaint_for_response(db, complaint.id)
+    return schemas.ComplaintOut.model_validate(refreshed)
+
+
+@router.post("/{complaint_code}/dispute-resolution", response_model=schemas.ComplaintOut)
+def dispute_resolution(
+    complaint_code: str,
+    payload: schemas.CitizenResolutionDecision,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.CITIZEN.value)),
+):
+    reason = (payload.reason or "").strip()
+    if len(reason) < 5:
+        raise HTTPException(400, "Provide a dispute reason of at least 5 characters.")
+    complaint = (
+        db.query(models.Complaint)
+        .filter(models.Complaint.complaint_code == complaint_code)
+        .first()
+    )
+    if not complaint:
+        raise HTTPException(404, "Complaint not found")
+    if complaint.citizen_id != current_user.id:
+        raise HTTPException(403, "You can only dispute your own complaint.")
+    issue = complaint.civic_issue
+    if not issue or issue.status != models.IssueStatus.AWAITING_VERIFICATION.value:
+        raise HTTPException(400, "This complaint is not awaiting citizen verification.")
+
+    old_status = issue.status
+    issue.status = models.IssueStatus.DISPUTED.value
+    complaint.status = models.ComplaintStatus.DISPUTED.value
+    db.add(models.StatusHistory(
+        civic_issue_id=issue.id,
+        from_status=old_status,
+        to_status=issue.status,
+        changed_by=current_user.name,
+        note=reason,
+    ))
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Citizen dispute",
+        previous_value=old_status,
+        new_value=issue.status,
+        actor=current_user.name,
+        reason=reason,
+    ))
+    _sync_issue_complaints(issue)
+    from ..notifications import notify_issue_citizens
+    notify_issue_citizens(
+        db,
+        issue,
+        kind="resolution_disputed",
+        title="Resolution disputed",
+        message=f"{issue.issue_code} was disputed and requires admin review.",
+    )
+    db.commit()
+    refreshed = _load_complaint_for_response(db, complaint.id)
+    return schemas.ComplaintOut.model_validate(refreshed)
+
+
+@router.patch("/{complaint_code}/ai-category-review", response_model=schemas.ComplaintOut)
+def review_ai_category(
+    complaint_code: str,
+    payload: schemas.AiCategoryReviewCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    complaint = (
+        db.query(models.Complaint)
+        .filter(models.Complaint.complaint_code == complaint_code)
+        .first()
+    )
+    if not complaint:
+        raise HTTPException(404, "Complaint not found")
+
+    previous_category = complaint.category
+    corrected = payload.category != previous_category
+    complaint.category = payload.category
+    if corrected:
+        complaint.category_correction = payload.category
+    complaint.ai_review_status = "corrected" if corrected else "confirmed"
+    complaint.ai_review_note = (payload.note or "").strip() or (
+        "Admin confirmed the AI category."
+        if not corrected
+        else "Admin corrected the AI category."
+    )
+    complaint.ai_reviewed_by = current_user.name
+    complaint.ai_reviewed_at = datetime.now(timezone.utc)
+    db.add(models.ActivityRecord(
+        civic_issue_id=complaint.civic_issue_id,
+        action="Category corrected" if corrected else "AI category confirmed",
+        previous_value=complaint.ai_predicted_category or previous_category,
+        new_value=payload.category,
+        actor=current_user.name,
+        reason=(payload.note or "").strip() or "Administrator reviewed the AI category.",
+    ))
+
+    issue = complaint.civic_issue
+    if issue and issue.complaint_count == 1:
+        issue.category = payload.category
+        issue.department = department_for_category(payload.category)
+        issue.assignment_source = "Admin category review"
+        issue.assignment_note = "Category updated after administrator review."
+
+    db.commit()
+    refreshed = _load_complaint_for_response(db, complaint.id)
+    return schemas.ComplaintOut.model_validate(refreshed)
 
 
 @router.post("/{complaint_code}/review", response_model=schemas.ComplaintOut)
@@ -481,12 +809,8 @@ def upload_citizen_completion_evidence(
         evidence.verification_status = match.status
         evidence.verification_note = match.note
         if match.status == models.CompletionEvidenceStatus.VERIFIED.value:
-            _mark_issue_resolved(
-                db,
-                issue,
-                "CivicFix Evidence Engine",
-                "Resolution auto-confirmed by matched worker and citizen completion evidence.",
-            )
+            issue.status = models.IssueStatus.AWAITING_VERIFICATION.value
+            _sync_issue_complaints(issue)
         else:
             admin_pending = True
 
@@ -553,10 +877,24 @@ def reanalyze_complaint(
     from ..ai.classifier import classifier
 
     result = classifier.classify(complaint.raw_text)
+    previous_category = complaint.category
+    if not complaint.ai_predicted_category:
+        complaint.ai_predicted_category = result.category
+        complaint.ai_category_confidence = result.confidence
+        complaint.ai_category_terms = result.key_terms
     complaint.category = result.category
     complaint.category_confidence = result.confidence
     complaint.category_terms = result.key_terms
     complaint.severity_hint = result.severity_hint
+    if complaint.civic_issue_id:
+        db.add(models.ActivityRecord(
+            civic_issue_id=complaint.civic_issue_id,
+            action="Category corrected",
+            previous_value=previous_category,
+            new_value=result.category,
+            actor=current_user.name,
+            reason="Admin or field officer reanalyzed the complaint.",
+        ))
     loc = extract_location(complaint.raw_text)
     if loc.matched:
         complaint.location_text_raw = loc.place_name

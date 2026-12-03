@@ -1,4 +1,5 @@
 import json
+import logging
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -6,7 +7,7 @@ from sqlalchemy.orm import Session
 from .. import models, sla_utils
 from ..department_mapping import department_for_category
 from ..worker_routing import assign_issue_to_worker
-from .classifier import classifier
+from .classifier import ClassificationResult, classifier
 from .duplicate import find_duplicates
 from .location import extract_location
 from .priority import compute_priority
@@ -16,6 +17,7 @@ HISTORICAL_STATS_PATH = (
     / "data"
     / "nyc311_historical_stats.json"
 )
+logger = logging.getLogger(__name__)
 
 
 def _load_historical_stats() -> dict:
@@ -75,6 +77,8 @@ def _ai_explanation(
     issue: models.CivicIssue,
     duplicate_info: dict,
     priority,
+    predicted_category: str | None = None,
+    classification_method: str | None = None,
     language_name: str | None = None,
     language_confidence: float | None = None,
 ) -> str:
@@ -93,14 +97,27 @@ def _ai_explanation(
     )
     terms = ", ".join(complaint.category_terms or [])
 
-    if complaint.category:
-        text = (
-            f"AI classified this report as {complaint.category.replace('_', ' ')} "
-            f"with {category_confidence}% confidence."
+    if classification_method == "citizen-selected-fallback":
+        parts.append(
+            "AI classification was unavailable; the citizen-selected category "
+            f"{complaint.category.replace('_', ' ')} was used for routing."
         )
-        if terms:
-            text += f" Key supporting terms: {terms}."
-        parts.append(text)
+    elif complaint.category:
+        predicted_category = predicted_category or complaint.category
+        if predicted_category != complaint.category:
+            parts.append(
+                f"AI suggested {predicted_category.replace('_', ' ')} with "
+                f"{category_confidence}% confidence; the citizen selected "
+                f"{complaint.category.replace('_', ' ')} for routing."
+            )
+        else:
+            text = (
+                f"AI classified this report as {complaint.category.replace('_', ' ')} "
+                f"with {category_confidence}% confidence."
+            )
+            if terms:
+                text += f" Key supporting terms: {terms}."
+            parts.append(text)
 
     if complaint.location_text_raw == "Shared device location":
         parts.append(
@@ -143,12 +160,58 @@ def _ai_explanation(
     return " ".join(parts)
 
 
-def run_triage(db: Session, complaint: models.Complaint, language_hint: str | None = None) -> dict:
+def run_triage(
+    db: Session,
+    complaint: models.Complaint,
+    language_hint: str | None = None,
+    selected_category: str | None = None,
+) -> dict:
     # -----------------------------------------------------
     # 1. CLASSIFY
     # -----------------------------------------------------
-    result = classifier.classify(complaint.raw_text, language_hint=language_hint)
-    complaint.category = result.category
+    valid_categories = {category.value for category in models.IssueCategory}
+    if selected_category is not None and selected_category not in valid_categories:
+        raise ValueError(f"Unsupported selected category: {selected_category}")
+    try:
+        result = classifier.classify(complaint.raw_text, language_hint=language_hint)
+        predicted_category = result.category
+    except Exception:
+        if selected_category is None:
+            raise
+        logger.exception(
+            "AI classification failed; continuing with the citizen-selected category."
+        )
+        result = ClassificationResult(
+            category=selected_category,
+            confidence=0.0,
+            key_terms=[],
+            severity_hint=2,
+            language_code="und",
+            language_name="Undetermined",
+            language_confidence=0.0,
+            normalized_text=complaint.raw_text,
+            classification_method="citizen-selected-fallback",
+        )
+        predicted_category = None
+    complaint.category = selected_category or result.category
+    complaint.ai_predicted_category = predicted_category
+    complaint.ai_category_confidence = result.confidence
+    complaint.ai_category_terms = result.key_terms
+    complaint.category_correction = (
+        selected_category
+        if selected_category is not None and selected_category != complaint.ai_predicted_category
+        else None
+    )
+    uncertain = (
+        not (classification_method := result.classification_method).startswith("citizen-selected")
+        and result.confidence < 0.45
+    )
+    complaint.ai_review_status = "needs_review" if uncertain else "not_required"
+    complaint.ai_review_note = (
+        "AI confidence is below the review threshold; the complaint remains active."
+        if uncertain
+        else None
+    )
     complaint.category_confidence = result.confidence
     complaint.category_terms = result.key_terms
     complaint.severity_hint = result.severity_hint
@@ -229,6 +292,18 @@ def run_triage(db: Session, complaint: models.Complaint, language_hint: str | No
         "similarity": None,
         "shared_terms": [],
         "civic_issue_code": None,
+        "all_matches": [
+            {
+                "complaint_code": match.complaint_code,
+                "civic_issue_id": match.civic_issue_id,
+                "similarity": match.similarity,
+                "text_similarity": match.text_similarity,
+                "location_similarity": match.location_similarity,
+                "distance_meters": match.distance_meters,
+                "shared_terms": match.shared_terms,
+            }
+            for match in duplicate_result.all_matches
+        ],
     }
 
     if (
@@ -301,6 +376,16 @@ def run_triage(db: Session, complaint: models.Complaint, language_hint: str | No
                 note="Issue opened from citizen report.",
             )
         )
+        db.add(
+            models.ActivityRecord(
+                civic_issue_id=issue.id,
+                action="Complaint created",
+                previous_value=None,
+                new_value=complaint.complaint_code,
+                actor=complaint.citizen_name or "Citizen",
+                reason="Citizen submitted a civic complaint.",
+            )
+        )
         db.flush()
 
     # -----------------------------------------------------
@@ -322,6 +407,11 @@ def run_triage(db: Session, complaint: models.Complaint, language_hint: str | No
         for item in merged_complaints
         for attachment in item.attachments
     )
+    community_support_count = (
+        db.query(models.CommunitySupport)
+        .filter(models.CommunitySupport.civic_issue_id == issue.id)
+        .count()
+    )
 
     priority = compute_priority(
         severity_hint=max_severity,
@@ -330,11 +420,21 @@ def run_triage(db: Session, complaint: models.Complaint, language_hint: str | No
         created_at=issue.created_at,
         category=issue.category,
         has_verified_image_evidence=has_verified_evidence,
+        community_support_count=community_support_count,
     )
 
     issue.priority_score = priority.total
     issue.priority_band = priority.band
     issue.priority_breakdown = priority.as_list()
+    if selected_category is not None and predicted_category is not None and selected_category != predicted_category:
+        db.add(models.ActivityRecord(
+            civic_issue_id=issue.id,
+            action="Category corrected",
+            previous_value=predicted_category,
+            new_value=selected_category,
+            actor=complaint.citizen_name or "Citizen",
+            reason="Citizen corrected the AI category suggestion.",
+        ))
 
     # -----------------------------------------------------
     # 5. SLA
@@ -356,12 +456,15 @@ def run_triage(db: Session, complaint: models.Complaint, language_hint: str | No
         issue,
         duplicate_info,
         priority,
+        predicted_category=predicted_category,
+        classification_method=result.classification_method,
         language_name=result.language_name,
         language_confidence=result.language_confidence,
     )
 
     return {
         "issue": issue,
+        "predicted_category": predicted_category,
         "assigned_worker": worker,
         "assignment_reason": assignment_reason,
         "duplicate_info": duplicate_info,

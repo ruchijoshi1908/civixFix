@@ -118,6 +118,37 @@ Frontend: `http://localhost:5173`
 Backend: `http://127.0.0.1:8000`
 Swagger: `http://127.0.0.1:8000/docs`
 
+## Demo mode
+
+Set `CIVICFIX_DEMO_MODE=true` and provide a separate `DATABASE_URL`/demo database before starting the backend. Demo reset is accepted only for an authenticated admin and only when the running process is in demo mode. The reset deletes records only from the demo database and never touches the production database.
+
+For an isolated local demo, use:
+
+```env
+CIVICFIX_DEMO_MODE=true
+DATABASE_URL=sqlite:///./civicfix-demo.db
+DEMO_DATABASE_URL=sqlite:///./civicfix-demo.db
+OTP_DEMO_MODE=true
+```
+
+The demo login page includes clearly labeled citizen, admin and field-officer launch options. The citizen option uses a local demo OTP. Admin and field-officer options use fictional seeded accounts.
+
+## Deployment environment
+
+Required or strongly recommended variables:
+
+- `DATABASE_URL`: production PostgreSQL URL.
+- `AUTH_SECRET`: long random signing secret.
+- `CORS_ORIGINS`: comma-separated frontend origins.
+- `UPLOAD_DIR`: persistent writable directory or mounted volume.
+- `OTP_PROVIDER`: `twilio` or `auto`.
+- `OTP_DEMO_MODE`: `false` outside isolated demonstrations.
+- `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`: only for real Twilio Verify delivery.
+- `SLA_HOURS_CRITICAL`, `SLA_HOURS_HIGH`, `SLA_HOURS_MEDIUM`, `SLA_HOURS_LOW`.
+- `CIVICFIX_DEMO_MODE`: must remain `false` in production.
+
+Never commit real secrets or credentials. SQLite is suitable only for local/demo use; production should use PostgreSQL. Uploaded evidence also requires persistent object storage or a mounted volume.
+
 ## Routes
 
 - `/` — citizen landing page

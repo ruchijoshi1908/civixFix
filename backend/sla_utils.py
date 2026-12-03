@@ -47,3 +47,88 @@ def recompute_state(record: models.SLARecord) -> str:
 def mark_resolved(record: models.SLARecord):
     record.resolved_at = datetime.now(timezone.utc)
     recompute_state(record)
+
+
+def update_deadline(
+    db: Session,
+    issue: models.CivicIssue,
+    due_at: datetime,
+    reason: str,
+    actor: str,
+) -> models.SLARecord:
+    record = issue.sla_record
+    if record is None:
+        record = upsert_sla(db, issue)
+    previous = _aware(record.due_at)
+    new_due = _aware(due_at)
+    record.due_at = new_due
+    record.deadline_updated_at = datetime.now(timezone.utc)
+    record.deadline_update_reason = reason.strip()
+    if issue.status not in {
+        models.IssueStatus.RESOLVED.value,
+        models.IssueStatus.REJECTED.value,
+    }:
+        recompute_state(record)
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Deadline updated",
+        previous_value=previous.isoformat(),
+        new_value=new_due.isoformat(),
+        actor=actor,
+        reason=reason.strip(),
+    ))
+    db.flush()
+    return record
+
+
+def escalate_overdue(db: Session) -> int:
+    now = datetime.now(timezone.utc)
+    escalated = 0
+    records = db.query(models.SLARecord).join(models.CivicIssue).filter(
+        models.CivicIssue.status.notin_({
+            models.IssueStatus.RESOLVED.value,
+            models.IssueStatus.REJECTED.value,
+        })
+    ).all()
+    for record in records:
+        recompute_state(record)
+        due = _aware(record.due_at)
+        issue = record.civic_issue
+        if now <= due or issue.status in {
+            models.IssueStatus.RESOLVED.value,
+            models.IssueStatus.REJECTED.value,
+        }:
+            continue
+        overdue_by = now - due
+        level = 1 if overdue_by.total_seconds() <= 24 * 3600 else 2
+        if record.escalation_level < level:
+            previous_level = record.escalation_level
+            reason = (
+                f"Deadline passed by {round(overdue_by.total_seconds() / 3600, 1)} hours "
+                f"and the case is not resolved."
+            )
+            record.escalation_level = level
+            record.escalated_at = now
+            record.escalation_reason = reason
+            issue.escalation_level = level
+            issue.escalated_at = now
+            issue.escalation_reason = reason
+            db.add(models.ActivityRecord(
+                civic_issue_id=issue.id,
+                action="Escalation",
+                previous_value=str(previous_level) if previous_level else None,
+                new_value=f"Level {level}",
+                actor="CivicFix Escalation Engine",
+                reason=reason,
+            ))
+            from .notifications import notify_issue_citizens
+            notify_issue_citizens(
+                db,
+                issue,
+                kind="overdue_escalated",
+                title=f"Level {level} escalation",
+                message=reason,
+            )
+            escalated += 1
+    db.commit()
+    return escalated

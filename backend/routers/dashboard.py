@@ -67,9 +67,12 @@ def get_metrics(
 
     by_category: dict[str, int] = {}
     by_status: dict[str, int] = {}
+    by_department: dict[str, int] = {}
     for issue in issues:
         by_category[issue.category] = by_category.get(issue.category, 0) + 1
         by_status[issue.status] = by_status.get(issue.status, 0) + 1
+        department = issue.department or department_for_category(issue.category)
+        by_department[department] = by_department.get(department, 0) + 1
 
     return schemas.DashboardMetrics(
         total_complaints=total_complaints,
@@ -86,7 +89,65 @@ def get_metrics(
         avg_resolution_hours=avg_resolution_hours,
         by_category=by_category,
         by_status=by_status,
+        by_department=by_department,
     )
+
+
+@router.get("/hotspots")
+def get_hotspots(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(
+        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
+    ),
+):
+    issues = (
+        db.query(models.CivicIssue)
+        .filter(models.CivicIssue.latitude.isnot(None), models.CivicIssue.longitude.isnot(None))
+        .all()
+    )
+    remaining = list(issues)
+    hotspots = []
+    while remaining:
+        seed = remaining.pop(0)
+        cluster = [seed]
+        changed = True
+        while changed:
+            changed = False
+            for item in list(remaining):
+                if any(
+                    haversine_meters(
+                        member.latitude,
+                        member.longitude,
+                        item.latitude,
+                        item.longitude,
+                    ) <= 250
+                    for member in cluster
+                ):
+                    cluster.append(item)
+                    remaining.remove(item)
+                    changed = True
+        if len(cluster) >= 2:
+            avg_lat = sum(item.latitude for item in cluster) / len(cluster)
+            avg_lon = sum(item.longitude for item in cluster) / len(cluster)
+            hotspots.append({
+                "latitude": avg_lat,
+                "longitude": avg_lon,
+                "issue_count": len(cluster),
+                "complaint_count": sum(item.complaint_count or 1 for item in cluster),
+                "categories": sorted({item.category for item in cluster}),
+                "issue_ids": [item.id for item in cluster],
+            })
+    hotspots.sort(key=lambda item: item["complaint_count"], reverse=True)
+    return {"hotspots": hotspots}
+
+
+def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    import math
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlambda / 2) ** 2
+    return 6371000 * 2 * math.asin(math.sqrt(a))
 
 
 @router.get("/map", response_model=List[schemas.MapPoint])

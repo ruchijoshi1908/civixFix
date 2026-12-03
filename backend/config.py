@@ -36,6 +36,11 @@ MAX_ACTIVE_CASES_PER_WORKER = int(os.getenv("MAX_ACTIVE_CASES_PER_WORKER", "3"))
 OTP_EXPIRY_MINUTES = int(os.getenv("OTP_EXPIRY_MINUTES", 5))
 OTP_COOLDOWN_SECONDS = int(os.getenv("OTP_COOLDOWN_SECONDS", 30))
 OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", 5))
+DEMO_MODE = os.getenv("CIVICFIX_DEMO_MODE", "false").lower() in {"1", "true", "yes", "on"}
+DEMO_DATABASE_URL = os.getenv(
+    "DEMO_DATABASE_URL",
+    f"sqlite:///{BASE_DIR / 'civicfix-demo.db'}",
+)
 OTP_PROVIDER = os.getenv("OTP_PROVIDER", "auto").strip().lower()
 OTP_DEMO_MODE = os.getenv("OTP_DEMO_MODE", "true").lower() in {"1", "true", "yes", "on"}
 

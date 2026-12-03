@@ -15,6 +15,8 @@ function priorityClass(priority: string) {
 
 function statusClass(status: string) {
   if (status === "resolved") return "bg-emerald-50 text-emerald-700 border-emerald-100";
+  if (status === "awaiting_verification") return "bg-amber-50 text-amber-700 border-amber-100";
+  if (status === "disputed") return "bg-red-50 text-red-700 border-red-100";
   if (status === "in_progress") return "bg-blue-50 text-blue-700 border-blue-100";
   if (status === "assigned") return "bg-violet-50 text-violet-700 border-violet-100";
   return "bg-amber-50 text-amber-700 border-amber-100";
@@ -43,6 +45,7 @@ export default function FieldOfficerDashboard() {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const [evidencePhase, setEvidencePhase] = useState<"before" | "after">("after");
 
   const load = async () => {
     setLoading(true);
@@ -252,7 +255,40 @@ export default function FieldOfficerDashboard() {
           <div className="grid lg:grid-cols-3 gap-4 mt-6">
             <div className="card-soft p-4"><div className="text-[11px] uppercase tracking-widest text-slate-400">Citizen evidence</div>{selected.complaints.map((complaint) => <div key={complaint.id} className="mt-3"><div className="font-mono text-xs font-bold">{complaint.complaint_code}</div><p className="text-sm text-slate-600 mt-2">{complaint.raw_text}</p>{complaint.attachments.map((attachment) => <img key={attachment.id} src={attachmentUrl(attachment.file_path)} className="mt-3 w-full max-h-56 object-cover rounded-2xl" alt="Live citizen evidence" />)}</div>)}</div>
             <div className="card-soft p-4"><div className="text-[11px] uppercase tracking-widest text-slate-400">Case location</div><div className="font-semibold mt-3">{selected.location_text_raw ?? "Mapped coordinates"}</div>{selected.latitude != null && selected.longitude != null && <><div className="font-mono text-xs text-slate-500 mt-2">{selected.latitude.toFixed(6)}, {selected.longitude.toFixed(6)}</div><a className="btn-secondary inline-flex mt-4" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${selected.latitude},${selected.longitude}`}>Open map</a></>}<div className="mt-5 text-xs text-slate-500">SLA: {selected.sla_record?.state ?? "not available"} · due {selected.sla_record?.due_at ? new Date(selected.sla_record.due_at).toLocaleString() : "—"}</div></div>
-            <div className="card-soft p-4"><div className="text-[11px] uppercase tracking-widest text-slate-400">Work controls</div><p className="text-sm text-slate-500 mt-3">Start work, then capture a live completion photo from the camera. Resolution is verified from worker and citizen evidence; this dashboard does not allow direct photo-free closure.</p>{selected.assigned_to == null && selected.status === "open" && <button type="button" className="btn-primary mt-4 w-full" disabled={working} onClick={() => void claim()}>{working ? "Claiming…" : "Claim this case"}</button>}{selected.assigned_to != null && selected.status === "assigned" && <button type="button" className="btn-primary mt-4 w-full" disabled={working} onClick={() => void performStatus("in_progress")}>{working ? "Starting…" : "Start work"}</button>}{selected.status === "in_progress" && <div className="mt-4"><LivePhotoCapture label="Capture completion proof" hint="Use the live camera at the work site. CivicFix records the capture location with the evidence." disabled={working} onCapture={async ({ file, latitude, longitude }) => { setWorking(true); setError(""); try { await api.uploadFieldWorkEvidence(selected.id, file, latitude, longitude, note || undefined); setNote(""); await load(); setSelectedId(selected.id); } catch (err) { setError(err instanceof Error ? err.message : "Unable to submit completion evidence"); } finally { setWorking(false); } }} /></div>}{selected.status === "assigned" && <div className="mt-3"><textarea className="input-ui min-h-20" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional work note" /></div>}{selected.status === "in_progress" && <div className="mt-3"><textarea className="input-ui min-h-20" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional work note" /></div>}</div>
+            <div className="card-soft p-4">
+              <div className="text-[11px] uppercase tracking-widest text-slate-400">Work controls</div>
+              <p className="text-sm text-slate-500 mt-3">Start work, capture a live before/after photo, and submit the after photo for citizen verification. The complaint will not become resolved automatically.</p>
+              {selected.assigned_to == null && selected.status === "open" && <button type="button" className="btn-primary mt-4 w-full" disabled={working} onClick={() => void claim()}>{working ? "Claiming…" : "Claim this case"}</button>}
+              {selected.assigned_to != null && selected.status === "assigned" && <button type="button" className="btn-primary mt-4 w-full" disabled={working} onClick={() => void performStatus("in_progress")}>{working ? "Starting…" : "Start work"}</button>}
+              {selected.status === "in_progress" && (
+                <div className="mt-4">
+                  <label className="text-xs font-semibold text-slate-600" htmlFor="evidence-phase">Evidence phase</label>
+                  <select id="evidence-phase" className="input-ui mt-2" value={evidencePhase} onChange={(event) => setEvidencePhase(event.target.value as "before" | "after")}>
+                    <option value="before">Before work</option>
+                    <option value="after">After work / resolution</option>
+                  </select>
+                  <div className="mt-3">
+                    <LivePhotoCapture label={evidencePhase === "before" ? "Capture before photo" : "Submit resolution evidence"} hint="Use the live camera at the work site. CivicFix records the capture location with the evidence." disabled={working} onCapture={async ({ file, latitude, longitude }) => {
+                      setWorking(true);
+                      setError("");
+                      try {
+                        await api.uploadFieldWorkEvidence(selected.id, file, latitude, longitude, note || undefined, evidencePhase);
+                        setNote("");
+                        await load();
+                        setSelectedId(selected.id);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : "Unable to submit completion evidence");
+                      } finally {
+                        setWorking(false);
+                      }
+                    }} />
+                  </div>
+                </div>
+              )}
+              {(selected.status === "assigned" || selected.status === "in_progress") && <div className="mt-3"><textarea className="input-ui min-h-20" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Work note or resolution notes" /></div>}
+              {selected.status === "awaiting_verification" && <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Resolution submitted. Waiting for citizen verification.</div>}
+              {selected.status === "disputed" && <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">Citizen disputed this resolution. It is in the admin review queue.</div>}
+            </div>
           </div>
 
           {selected.field_work_evidence.length > 0 && <div className="mt-5"><div className="text-[11px] uppercase tracking-widest text-slate-400">Submitted live completion evidence</div><div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4 mt-3">{selected.field_work_evidence.map((evidence) => <div key={evidence.id} className="rounded-2xl border border-slate-200 p-3"><img src={attachmentUrl(evidence.file_path)} className="w-full h-52 object-cover rounded-xl" alt="Live field completion evidence"/><div className="font-mono text-xs text-slate-500 mt-2">{evidence.latitude.toFixed(6)}, {evidence.longitude.toFixed(6)}</div><div className="text-xs text-slate-500 mt-1">{new Date(evidence.uploaded_at).toLocaleString()}</div>{evidence.note && <div className="text-sm text-slate-600 mt-2">{evidence.note}</div>}</div>)}</div></div>}

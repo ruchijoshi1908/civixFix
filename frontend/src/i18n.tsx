@@ -227,6 +227,52 @@ for (const [language, entries] of Object.entries(HOME_EXTRA_2) as [LanguageCode,
   T[language] = { ...T[language], ...entries } as Dictionary;
 }
 
+const CATEGORY_FLOW_COPY: Partial<Record<LanguageCode, Dictionary>> = {
+  en: {
+    "report.categoryPrompt": "Review the AI suggestion or choose the category that best describes the issue.",
+    "report.getAiCategory": "Suggest category",
+    "report.gettingAiCategory": "Getting suggestion…",
+    "report.aiSuggested": "AI suggestion",
+    "report.categoryAutomatic": "Use AI category on submission",
+    "report.aiUnavailable": "AI suggestion is unavailable. You can still choose a category or submit for automatic classification.",
+    "report.selectCategoryForFallback": "AI is unavailable. Choose a category to continue.",
+    "result.manualTriageComplete": "Manual category used",
+    "result.fallbackCategory": "AI unavailable; your selected category was used.",
+    "result.aiSuggestedCategory": "AI suggested",
+    "cat.other": "Other civic issue",
+  },
+  hi: {
+    "report.categoryPrompt": "AI सुझाव देखें या समस्या से सबसे अच्छी तरह मेल खाने वाली श्रेणी चुनें।",
+    "report.getAiCategory": "श्रेणी सुझाएं",
+    "report.gettingAiCategory": "सुझाव लिया जा रहा है…",
+    "report.aiSuggested": "AI सुझाव",
+    "report.categoryAutomatic": "भेजते समय AI श्रेणी का उपयोग करें",
+    "report.aiUnavailable": "AI सुझाव उपलब्ध नहीं है। आप श्रेणी चुन सकते हैं या स्वतः वर्गीकरण के लिए रिपोर्ट भेज सकते हैं।",
+    "report.selectCategoryForFallback": "AI उपलब्ध नहीं है। आगे बढ़ने के लिए श्रेणी चुनें।",
+    "result.manualTriageComplete": "चुनी गई श्रेणी का उपयोग हुआ",
+    "result.fallbackCategory": "AI उपलब्ध नहीं था; आपकी चुनी हुई श्रेणी का उपयोग हुआ।",
+    "result.aiSuggestedCategory": "AI सुझाव",
+    "cat.other": "अन्य नागरिक समस्या",
+  },
+  kn: {
+    "report.categoryPrompt": "AI ಸಲಹೆಯನ್ನು ಪರಿಶೀಲಿಸಿ ಅಥವಾ ಸಮಸ್ಯೆಗೆ ಸರಿಹೊಂದುವ ವರ್ಗವನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+    "report.getAiCategory": "ವರ್ಗ ಸೂಚಿಸಿ",
+    "report.gettingAiCategory": "ಸಲಹೆ ಪಡೆಯಲಾಗುತ್ತಿದೆ…",
+    "report.aiSuggested": "AI ಸಲಹೆ",
+    "report.categoryAutomatic": "ಸಲ್ಲಿಸುವಾಗ AI ವರ್ಗ ಬಳಸಿ",
+    "report.aiUnavailable": "AI ಸಲಹೆ ಲಭ್ಯವಿಲ್ಲ. ನೀವು ವರ್ಗವನ್ನು ಆಯ್ಕೆಮಾಡಬಹುದು ಅಥವಾ ಸ್ವಯಂ ವರ್ಗೀಕರಣಕ್ಕಾಗಿ ಸಲ್ಲಿಸಬಹುದು.",
+    "report.selectCategoryForFallback": "AI ಲಭ್ಯವಿಲ್ಲ. ಮುಂದುವರಿಯಲು ವರ್ಗವನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+    "result.manualTriageComplete": "ಆಯ್ಕೆ ಮಾಡಿದ ವರ್ಗ ಬಳಕೆಯಾಗಿದೆ",
+    "result.fallbackCategory": "AI ಲಭ್ಯವಿರಲಿಲ್ಲ; ನೀವು ಆಯ್ಕೆ ಮಾಡಿದ ವರ್ಗವನ್ನು ಬಳಸಲಾಗಿದೆ.",
+    "result.aiSuggestedCategory": "AI ಸಲಹೆ",
+    "cat.other": "ಇತರ ನಾಗರಿಕ ಸಮಸ್ಯೆ",
+  },
+};
+
+for (const [language, entries] of Object.entries(CATEGORY_FLOW_COPY) as [LanguageCode, Dictionary][]) {
+  T[language] = { ...T[language], ...entries };
+}
+
 // All citizen-facing fixed strings are available through this context. Dynamic citizen-entered text
 // is intentionally never translated or changed.
 type Value = {
@@ -264,6 +310,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       category === "streetlight" ? "cat.streetlight" :
       category === "water_supply" ? "cat.water" :
       category === "road_infrastructure" ? "cat.road" :
+      category === "other" ? "cat.other" :
       "cat.road";
     return t(key);
   };

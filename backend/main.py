@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect, text
@@ -6,11 +6,14 @@ from sqlalchemy import inspect, text
 from .database import Base, engine, SessionLocal
 from .config import CORS_ORIGIN_REGEX, CORS_ORIGINS, UPLOAD_DIR
 from . import models
-from .routers import complaints, civic_issues, dashboard, sla, auth, field_officer
+from . import sla_utils
+from .config import DEMO_MODE
+from .routers import complaints, civic_issues, dashboard, sla, auth, field_officer, notifications
 from .seed import seed_if_empty
 from .department_mapping import department_for_category
 from .worker_provisioning import provision_accounts, WORKER_ACCOUNTS
 from .worker_routing import fill_queue_for_category, refresh_all_worker_statuses
+from .security import require_roles
 
 app = FastAPI(
     title="CivicFix API",
@@ -37,6 +40,7 @@ app.include_router(dashboard.router)
 app.include_router(sla.router)
 app.include_router(auth.router)
 app.include_router(field_officer.router)
+app.include_router(notifications.router)
 
 
 def ensure_auth_schema():
@@ -76,6 +80,60 @@ def ensure_evidence_schema():
             conn.execute(text("ALTER TABLE attachments ADD COLUMN longitude FLOAT"))
         if "capture_mode" not in columns:
             conn.execute(text("ALTER TABLE attachments ADD COLUMN capture_mode VARCHAR"))
+
+
+def ensure_phase2_ai_schema():
+    inspector = inspect(engine)
+    tables = inspector.get_table_names()
+    if "complaints" not in tables:
+        return
+    columns = {c["name"] for c in inspector.get_columns("complaints")}
+    with engine.begin() as conn:
+        additions = {
+            "ai_predicted_category": "VARCHAR",
+            "ai_category_confidence": "FLOAT",
+            "ai_category_terms": "JSON",
+            "ai_review_status": "VARCHAR",
+            "ai_review_note": "TEXT",
+            "ai_reviewed_by": "VARCHAR",
+            "ai_reviewed_at": "TIMESTAMP",
+            "category_correction": "VARCHAR",
+        }
+        for name, sql_type in additions.items():
+            if name not in columns:
+                conn.execute(text(f"ALTER TABLE complaints ADD COLUMN {name} {sql_type}"))
+
+
+def ensure_phase3_schema():
+    inspector = inspect(engine)
+    tables = inspector.get_table_names()
+    with engine.begin() as conn:
+        if "sla_records" in tables:
+            columns = {c["name"] for c in inspector.get_columns("sla_records")}
+            additions = {
+                "deadline_updated_at": "TIMESTAMP",
+                "deadline_update_reason": "TEXT",
+                "escalation_level": "INTEGER DEFAULT 0",
+                "escalated_at": "TIMESTAMP",
+                "escalation_reason": "TEXT",
+            }
+            for name, sql_type in additions.items():
+                if name not in columns:
+                    conn.execute(text(f"ALTER TABLE sla_records ADD COLUMN {name} {sql_type}"))
+        if "civic_issues" in tables:
+            columns = {c["name"] for c in inspector.get_columns("civic_issues")}
+            additions = {
+                "escalation_level": "INTEGER DEFAULT 0",
+                "escalated_at": "TIMESTAMP",
+                "escalation_reason": "TEXT",
+            }
+            for name, sql_type in additions.items():
+                if name not in columns:
+                    conn.execute(text(f"ALTER TABLE civic_issues ADD COLUMN {name} {sql_type}"))
+        if "field_work_evidence" in tables:
+            columns = {c["name"] for c in inspector.get_columns("field_work_evidence")}
+            if "evidence_phase" not in columns:
+                conn.execute(text("ALTER TABLE field_work_evidence ADD COLUMN evidence_phase VARCHAR DEFAULT 'after'"))
 
 
 def ensure_worker_schema():
@@ -162,11 +220,39 @@ def ensure_civic_departments(db):
                 complaint.status = issue.status
 
 
+@app.get("/demo/status")
+def demo_status():
+    return {
+        "demo_mode": DEMO_MODE,
+        "isolated_database": DEMO_MODE,
+        "message": "Fictional CivicFix demo data. External OTP/SMS integrations are not real.",
+    }
+
+
+@app.post("/demo/reset")
+def demo_reset(
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    if not DEMO_MODE:
+        raise HTTPException(403, "Demo reset is only available in isolated demo mode.")
+    from .reset_demo import reset_demo_database
+    db = SessionLocal()
+    try:
+        reset_demo_database(db)
+        return {"reset": True, "message": "The isolated demo database was reset."}
+    except RuntimeError as exc:
+        raise HTTPException(403, str(exc))
+    finally:
+        db.close()
+
+
 @app.on_event("startup")
 def on_startup():
     Base.metadata.create_all(bind=engine)
     ensure_auth_schema()
     ensure_evidence_schema()
+    ensure_phase2_ai_schema()
+    ensure_phase3_schema()
     ensure_worker_schema()
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
@@ -175,6 +261,7 @@ def on_startup():
         provision_accounts(db)
         ensure_civic_departments(db)
         refresh_all_worker_statuses(db)
+        sla_utils.escalate_overdue(db)
         for category in {a.service_category for a in WORKER_ACCOUNTS if a.service_category}:
             fill_queue_for_category(db, category)
         db.commit()

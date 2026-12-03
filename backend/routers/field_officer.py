@@ -34,6 +34,9 @@ def _sync_complaint_statuses(issue: models.CivicIssue) -> None:
         models.IssueStatus.IN_PROGRESS.value: models.ComplaintStatus.IN_PROGRESS.value,
         models.IssueStatus.RESOLVED.value: models.ComplaintStatus.RESOLVED.value,
         models.IssueStatus.REJECTED.value: models.ComplaintStatus.REJECTED.value,
+        models.IssueStatus.AWAITING_VERIFICATION.value: models.ComplaintStatus.AWAITING_VERIFICATION.value,
+        models.IssueStatus.DISPUTED.value: models.ComplaintStatus.DISPUTED.value,
+        models.IssueStatus.REOPENED.value: models.ComplaintStatus.REOPENED.value,
     }
     mapped = status_map.get(issue.status)
     if mapped is None:
@@ -54,6 +57,8 @@ def _load_issue(db: Session, issue_id: int, officer: models.User) -> models.Civi
             joinedload(models.CivicIssue.completion_evidence),
             joinedload(models.CivicIssue.status_history),
             joinedload(models.CivicIssue.sla_record),
+            joinedload(models.CivicIssue.activity_records),
+            joinedload(models.CivicIssue.activity_records),
         )
         .filter(models.CivicIssue.id == issue_id)
         .first()
@@ -130,21 +135,27 @@ def _best_match(db: Session, issue: models.CivicIssue, citizen):
 
 def _resolve_from_match(db: Session, issue: models.CivicIssue) -> None:
     now = datetime.now(timezone.utc)
-    if issue.status != models.IssueStatus.RESOLVED.value:
+    if issue.status != models.IssueStatus.AWAITING_VERIFICATION.value:
         old = issue.status
-        issue.status = models.IssueStatus.RESOLVED.value
-        issue.resolved_at = now
+        issue.status = models.IssueStatus.AWAITING_VERIFICATION.value
+        issue.resolved_at = None
         db.add(
             models.StatusHistory(
                 civic_issue_id=issue.id,
                 from_status=old,
                 to_status=issue.status,
                 changed_by="CivicFix Evidence Engine",
-                note="Resolution verified from matched worker and citizen live-camera evidence.",
+                note="Resolution evidence matched. Awaiting citizen verification.",
             )
         )
-    if issue.sla_record:
-        sla_utils.mark_resolved(issue.sla_record)
+        db.add(models.ActivityRecord(
+            civic_issue_id=issue.id,
+            action="Officer assigned",
+            previous_value="Unassigned",
+            new_value=current_user.name,
+            actor=current_user.name,
+            reason="Worker claimed the case.",
+        ))
     _sync_complaint_statuses(issue)
     if issue.assigned_to:
         worker = db.query(models.User).filter(
@@ -274,6 +285,7 @@ def my_issues(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(require_roles(models.Role.FIELD_OFFICER.value)),
 ):
+    sla_utils.escalate_overdue(db)
     if not current_user.service_category:
         raise HTTPException(409, "This worker account has no service category configured.")
     issues = (
@@ -386,6 +398,14 @@ def update_status(
             note=payload.note or f"Updated by {current_user.name}",
         )
     )
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Officer status update",
+        previous_value=old,
+        new_value=payload.status,
+        actor=current_user.name,
+        reason=payload.note or f"Updated by {current_user.name}",
+    ))
     _sync_complaint_statuses(issue)
     refresh_worker_status(db, current_user)
     if payload.status == models.IssueStatus.ASSIGNED.value:
@@ -402,6 +422,7 @@ def capture_evidence(
     latitude: float = Form(...),
     longitude: float = Form(...),
     capture_mode: str = Form(...),
+    evidence_phase: str = Form("after"),
     note: Optional[str] = Form(None),
     photo: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -414,6 +435,8 @@ def capture_evidence(
         raise HTTPException(400, "Live completion evidence can only be captured for an assigned or in-progress case.")
     if capture_mode != "live_camera":
         raise HTTPException(400, "Only live camera completion evidence is accepted.")
+    if evidence_phase not in {"before", "after"}:
+        raise HTTPException(400, "Evidence phase must be 'before' or 'after'.")
     if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         raise HTTPException(400, "Invalid geotag coordinates")
     _validate_photo(photo)
@@ -428,6 +451,7 @@ def capture_evidence(
         latitude=latitude,
         longitude=longitude,
         note=(note or "").strip() or None,
+        evidence_phase=evidence_phase,
     )
     db.add(evidence)
     db.flush()
@@ -443,6 +467,32 @@ def capture_evidence(
                 changed_by=current_user.name,
                 note="Work started; live geotagged completion evidence captured.",
             )
+        )
+    if evidence_phase == "after":
+        old = issue.status
+        issue.status = models.IssueStatus.AWAITING_VERIFICATION.value
+        db.add(models.StatusHistory(
+            civic_issue_id=issue.id,
+            from_status=old,
+            to_status=issue.status,
+            changed_by=current_user.name,
+            note=(note or "").strip() or "Field officer submitted resolution evidence for citizen verification.",
+        ))
+        db.add(models.ActivityRecord(
+            civic_issue_id=issue.id,
+            action="Resolution evidence submitted",
+            previous_value=old,
+            new_value=issue.status,
+            actor=current_user.name,
+            reason=(note or "").strip() or "Completion evidence submitted.",
+        ))
+        from ..notifications import notify_issue_citizens
+        notify_issue_citizens(
+            db,
+            issue,
+            kind="resolution_submitted",
+            title="Resolution submitted",
+            message=f"{issue.issue_code} needs your verification.",
         )
     _sync_complaint_statuses(issue)
     _match_pending_citizen_evidence(db, issue)

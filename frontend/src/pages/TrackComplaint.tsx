@@ -62,6 +62,11 @@ export default function TrackComplaint() {
 
   const [error, setError] =
     useState("");
+  const [supportBusy, setSupportBusy] = useState(false);
+  const [supportCount, setSupportCount] = useState(0);
+  const [supported, setSupported] = useState(false);
+  const [disputeReason, setDisputeReason] = useState("");
+  const [resolutionBusy, setResolutionBusy] = useState(false);
 
   const load = async (
     value: string,
@@ -83,13 +88,11 @@ export default function TrackComplaint() {
 
       setComplaint(result);
 
-      setIssue(
-        result.civic_issue_id
-          ? await api.getCivicIssue(
-              result.civic_issue_id,
-            )
-          : null,
-      );
+      const linkedIssue = result.civic_issue_id
+        ? await api.getCivicIssue(result.civic_issue_id)
+        : null;
+      setIssue(linkedIssue);
+      setSupportCount(linkedIssue?.community_support_count ?? 0);
 
       navigate(
         `/track/${normalized}`,
@@ -114,6 +117,65 @@ export default function TrackComplaint() {
       void load(code);
     }
   }, [code]);
+
+  const verifyResolution = async () => {
+    if (!complaint) return;
+    setResolutionBusy(true);
+    setError("");
+    try {
+      const updated = await api.verifyResolution(complaint.complaint_code);
+      setComplaint(updated);
+      if (issue) {
+        setIssue(await api.getCivicIssue(issue.id));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to verify the resolution");
+    } finally {
+      setResolutionBusy(false);
+    }
+  };
+
+  const disputeResolution = async () => {
+    if (!complaint) return;
+    setResolutionBusy(true);
+    setError("");
+    try {
+      const updated = await api.disputeResolution(
+        complaint.complaint_code,
+        disputeReason,
+      );
+      setComplaint(updated);
+      if (issue) {
+        setIssue(await api.getCivicIssue(issue.id));
+      }
+      setDisputeReason("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to dispute the resolution");
+    } finally {
+      setResolutionBusy(false);
+    }
+  };
+
+  const support = async () => {
+    if (!complaint || supportBusy) return;
+    setSupportBusy(true);
+    setError("");
+    try {
+      const result = await api.supportComplaint(complaint.complaint_code);
+      setSupportCount(result.support_count);
+      setSupported(true);
+      if (issue) {
+        setIssue({
+          ...issue,
+          community_support_count: result.support_count,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to add community support");
+    } finally {
+      setSupportBusy(false);
+    }
+  };
 
   const submit = (
     event: FormEvent,
@@ -397,6 +459,72 @@ export default function TrackComplaint() {
             </div>
 
             <aside className="track-side">
+              {issue?.sla_record && (
+                <div className={`citizen-paper-card ${issue.sla_record.state === "breached" ? "border-red-200" : ""}`}>
+                  <div className="section-kicker">Resolution deadline</div>
+                  <div className="font-bold mt-2">
+                    {new Date(issue.sla_record.due_at).toLocaleString()}
+                  </div>
+                  <p className={`text-sm mt-2 ${issue.sla_record.state === "breached" ? "text-red-700" : "text-slate-500"}`}>
+                    {issue.sla_record.state === "breached"
+                      ? `Overdue by ${Math.max(1, Math.ceil((Date.now() - new Date(issue.sla_record.due_at).getTime()) / 3600000))}h`
+                      : `${issue.sla_record.state === "at_risk" ? "At risk · " : ""}${Math.max(0, Math.ceil((new Date(issue.sla_record.due_at).getTime() - Date.now()) / 3600000))}h remaining · Target ${issue.sla_record.target_hours} hours`}
+                  </p>
+                  {issue.escalation_level > 0 && (
+                    <div className="mt-2 text-xs font-semibold text-red-700">
+                      Escalation level {issue.escalation_level}
+                    </div>
+                  )}
+                </div>
+              )}
+              {issue?.status === "awaiting_verification" && (
+                <div className="citizen-paper-card border-amber-200">
+                  <div className="section-kicker">Resolution submitted</div>
+                  <h3 className="font-bold mt-2">Verify the completed work</h3>
+                  <p className="text-sm text-slate-500 mt-2">
+                    Review the officer's evidence and timeline before confirming resolution.
+                  </p>
+                  <button
+                    type="button"
+                    className="citizen-primary-btn mt-4 w-full"
+                    disabled={resolutionBusy}
+                    onClick={() => void verifyResolution()}
+                  >
+                    {resolutionBusy ? "Processing..." : "Verify resolution"}
+                  </button>
+                  <textarea
+                    className="input-ui mt-3 min-h-20"
+                    value={disputeReason}
+                    onChange={(event) => setDisputeReason(event.target.value)}
+                    placeholder="Reason for dispute"
+                  />
+                  <button
+                    type="button"
+                    className="citizen-outline-btn mt-2 w-full"
+                    disabled={resolutionBusy}
+                    onClick={() => void disputeResolution()}
+                  >
+                    Dispute resolution
+                  </button>
+                </div>
+              )}
+              {issue && (
+                <div className="citizen-paper-card">
+                  <div className="section-kicker">Community support</div>
+                  <div className="mt-2 text-2xl font-bold">{supportCount}</div>
+                  <p className="text-sm text-slate-500 mt-1">
+                    neighbors have supported this civic case
+                  </p>
+                  <button
+                    type="button"
+                    className="citizen-outline-btn mt-4 w-full"
+                    onClick={() => void support()}
+                    disabled={supportBusy || supported}
+                  >
+                    {supported ? "Supported" : supportBusy ? "Adding support..." : "Support this complaint"}
+                  </button>
+                </div>
+              )}
               <div className="citizen-paper-card service-card">
                 <div className="section-kicker">
                   {t("track.service")}

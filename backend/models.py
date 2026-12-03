@@ -51,6 +51,9 @@ class ComplaintStatus(str, enum.Enum):
     IN_PROGRESS = "in_progress"
     RESOLVED = "resolved"
     REJECTED = "rejected"
+    AWAITING_VERIFICATION = "awaiting_verification"
+    DISPUTED = "disputed"
+    REOPENED = "reopened"
 
 
 class IssueStatus(str, enum.Enum):
@@ -59,6 +62,9 @@ class IssueStatus(str, enum.Enum):
     IN_PROGRESS = "in_progress"
     RESOLVED = "resolved"
     REJECTED = "rejected"
+    AWAITING_VERIFICATION = "awaiting_verification"
+    DISPUTED = "disputed"
+    REOPENED = "reopened"
 
 
 class CompletionEvidenceStatus(str, enum.Enum):
@@ -98,6 +104,12 @@ class User(Base):
     complaints = relationship("Complaint", back_populates="citizen")
     field_work_evidence = relationship("FieldWorkEvidence", back_populates="officer")
     completion_evidence = relationship("CitizenCompletionEvidence", back_populates="citizen")
+    community_supports = relationship("CommunitySupport", back_populates="citizen")
+    notifications = relationship(
+        "Notification",
+        back_populates="recipient",
+        cascade="all, delete-orphan",
+    )
 
 
 class Location(Base):
@@ -137,11 +149,18 @@ class CivicIssue(Base):
     created_at = Column(DateTime, default=_now)
     updated_at = Column(DateTime, default=_now, onupdate=_now)
     resolved_at = Column(DateTime, nullable=True)
+    escalation_level = Column(Integer, default=0, nullable=False)
+    escalated_at = Column(DateTime, nullable=True)
+    escalation_reason = Column(Text, nullable=True)
     location = relationship("Location", back_populates="civic_issues")
     complaints = relationship("Complaint", back_populates="civic_issue")
     status_history = relationship(
         "StatusHistory",
         back_populates="civic_issue",
+        cascade="all, delete-orphan",
+    )
+    activity_records = relationship(
+        "ActivityRecord",
         cascade="all, delete-orphan",
     )
     sla_record = relationship(
@@ -156,6 +175,11 @@ class CivicIssue(Base):
         cascade="all, delete-orphan",
     )
     work_reviews = relationship("WorkReview", back_populates="civic_issue")
+    community_supports = relationship(
+        "CommunitySupport",
+        back_populates="civic_issue",
+        cascade="all, delete-orphan",
+    )
     field_work_evidence = relationship(
         "FieldWorkEvidence",
         back_populates="civic_issue",
@@ -166,6 +190,10 @@ class CivicIssue(Base):
         back_populates="civic_issue",
         cascade="all, delete-orphan",
     )
+
+    @property
+    def community_support_count(self):
+        return len(self.community_supports)
 
 
 class Complaint(Base):
@@ -183,6 +211,14 @@ class Complaint(Base):
     latitude = Column(Float, nullable=True)
     longitude = Column(Float, nullable=True)
     severity_hint = Column(Integer, default=2)
+    ai_predicted_category = Column(String, nullable=True)
+    ai_category_confidence = Column(Float, nullable=True)
+    ai_category_terms = Column(JSON, default=list)
+    ai_review_status = Column(String, nullable=True)
+    ai_review_note = Column(Text, nullable=True)
+    ai_reviewed_by = Column(String, nullable=True)
+    ai_reviewed_at = Column(DateTime, nullable=True)
+    category_correction = Column(String, nullable=True)
     civic_issue_id = Column(Integer, ForeignKey("civic_issues.id"), nullable=True)
     status = Column(String, default=ComplaintStatus.SUBMITTED.value)
     created_at = Column(DateTime, default=_now)
@@ -270,6 +306,29 @@ class DuplicateLink(Base):
     civic_issue = relationship("CivicIssue", back_populates="duplicate_links")
 
 
+class CommunitySupport(Base):
+    __tablename__ = "community_support"
+    id = Column(Integer, primary_key=True)
+    civic_issue_id = Column(Integer, ForeignKey("civic_issues.id"), nullable=False)
+    citizen_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=_now)
+    civic_issue = relationship("CivicIssue", back_populates="community_supports")
+    citizen = relationship("User", back_populates="community_supports")
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id = Column(Integer, primary_key=True)
+    recipient_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    civic_issue_id = Column(Integer, ForeignKey("civic_issues.id"), nullable=True)
+    kind = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    message = Column(Text, nullable=False)
+    is_read = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=_now)
+    recipient = relationship("User", back_populates="notifications")
+
+
 class StatusHistory(Base):
     __tablename__ = "status_history"
     id = Column(Integer, primary_key=True)
@@ -282,6 +341,18 @@ class StatusHistory(Base):
     civic_issue = relationship("CivicIssue", back_populates="status_history")
 
 
+class ActivityRecord(Base):
+    __tablename__ = "activity_records"
+    id = Column(Integer, primary_key=True)
+    civic_issue_id = Column(Integer, ForeignKey("civic_issues.id"), nullable=False)
+    action = Column(String, nullable=False)
+    previous_value = Column(String, nullable=True)
+    new_value = Column(String, nullable=True)
+    actor = Column(String, nullable=False)
+    reason = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=_now)
+
+
 class SLARecord(Base):
     __tablename__ = "sla_records"
     id = Column(Integer, primary_key=True)
@@ -290,6 +361,11 @@ class SLARecord(Base):
     due_at = Column(DateTime, nullable=False)
     resolved_at = Column(DateTime, nullable=True)
     state = Column(String, default="within_sla")
+    deadline_updated_at = Column(DateTime, nullable=True)
+    deadline_update_reason = Column(Text, nullable=True)
+    escalation_level = Column(Integer, default=0, nullable=False)
+    escalated_at = Column(DateTime, nullable=True)
+    escalation_reason = Column(Text, nullable=True)
     civic_issue = relationship("CivicIssue", back_populates="sla_record")
 
 
@@ -304,6 +380,7 @@ class FieldWorkEvidence(Base):
     latitude = Column(Float, nullable=False)
     longitude = Column(Float, nullable=False)
     note = Column(String, nullable=True)
+    evidence_phase = Column(String, nullable=False, default="after")
     uploaded_at = Column(DateTime, default=_now)
     civic_issue = relationship("CivicIssue", back_populates="field_work_evidence")
     officer = relationship("User", back_populates="field_work_evidence")

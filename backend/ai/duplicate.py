@@ -34,6 +34,9 @@ class DuplicateMatch:
     civic_issue_id: Optional[int]
     similarity: float
     shared_terms: list = field(default_factory=list)
+    text_similarity: float = 0.0
+    location_similarity: float = 0.0
+    distance_meters: Optional[float] = None
 
 
 @dataclass
@@ -116,6 +119,15 @@ def find_duplicates(new_text: str, new_category: str, new_lat: Optional[float], 
             civic_issue_id=candidate.get("civic_issue_id"),
             similarity=round(float(combined), 4),
             shared_terms=_shared_terms(new_text, candidate["raw_text"]),
+            text_similarity=round(float(language_aware_text_sim), 4),
+            location_similarity=round(float(location_bonus), 4),
+            distance_meters=(
+                round(float(dist), 1)
+                if (new_lat is not None and new_lon is not None
+                    and candidate["latitude"] is not None
+                    and candidate["longitude"] is not None)
+                else None
+            ),
         ))
     matches.sort(key=lambda m: m.similarity, reverse=True)
     best = matches[0]

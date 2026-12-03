@@ -39,7 +39,10 @@ export type IssueStatus =
   | "assigned"
   | "in_progress"
   | "resolved"
-  | "rejected";
+  | "rejected"
+  | "awaiting_verification"
+  | "disputed"
+  | "reopened";
 
 export type PriorityBand = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 export type SLAState = "within_sla" | "at_risk" | "breached" | "met";
@@ -86,6 +89,7 @@ export interface FieldWorkEvidence {
   note: string | null;
   uploaded_at: string;
   capture_mode: string;
+  evidence_phase: "before" | "after";
 }
 
 export interface CompletionEvidence {
@@ -121,6 +125,14 @@ export interface Complaint {
   category_confidence: number | null;
   category_terms: string[];
   severity_hint: number | null;
+  ai_predicted_category: IssueCategory | null;
+  ai_category_confidence: number | null;
+  ai_category_terms: string[];
+  ai_review_status: string | null;
+  ai_review_note: string | null;
+  ai_reviewed_by: string | null;
+  ai_reviewed_at: string | null;
+  category_correction: IssueCategory | null;
   location_text_raw: string | null;
   location_confidence: number | null;
   latitude: number | null;
@@ -139,6 +151,28 @@ export interface DuplicateInfo {
   similarity: number | null;
   shared_terms: string[];
   civic_issue_code: string | null;
+  all_matches: Array<{
+    complaint_code: string;
+    civic_issue_id: number | null;
+    similarity: number;
+    text_similarity: number;
+    location_similarity: number;
+    distance_meters: number | null;
+    shared_terms: string[];
+  }>;
+}
+
+export interface ComplaintClassification {
+  category: IssueCategory;
+  confidence: number;
+  key_terms: string[];
+  severity_hint: number;
+  language_code: string;
+  language_name: string;
+  language_confidence: number;
+  classification_method: string;
+  uncertain: boolean;
+  review_reason: string | null;
 }
 
 export interface HistoricalContext {
@@ -152,6 +186,7 @@ export interface HistoricalContext {
 
 export interface ComplaintSubmitResponse {
   complaint: Complaint;
+  predicted_category?: IssueCategory | null;
   civic_issue_code: string;
   civic_issue_id: number;
   priority_score: number;
@@ -190,11 +225,26 @@ export interface StatusHistoryEntry {
   changed_at: string;
 }
 
+export interface ActivityRecord {
+  id: number;
+  action: string;
+  previous_value: string | null;
+  new_value: string | null;
+  actor: string;
+  reason: string | null;
+  created_at: string;
+}
+
 export interface SLARecord {
   target_hours: number;
   due_at: string;
   resolved_at: string | null;
   state: SLAState;
+  deadline_updated_at: string | null;
+  deadline_update_reason: string | null;
+  escalation_level: number;
+  escalated_at: string | null;
+  escalation_reason: string | null;
 }
 
 export interface CivicIssueSummary {
@@ -213,6 +263,8 @@ export interface CivicIssueSummary {
   assignment_source: string | null;
   assignment_note: string | null;
   complaint_count: number;
+  community_support_count: number;
+  escalation_level?: number;
   created_at: string;
   sla_record: SLARecord | null;
 }
@@ -227,12 +279,26 @@ export interface CivicIssueDetail extends CivicIssueSummary {
   field_work_evidence: FieldWorkEvidence[];
   completion_evidence: CompletionEvidence[];
   status_history: StatusHistoryEntry[];
+  escalation_level: number;
+  escalated_at: string | null;
+  escalation_reason: string | null;
+  activity_records: ActivityRecord[];
 }
 
 export interface CompletionEvidenceResponse {
   evidence: CompletionEvidence;
   issue_status: IssueStatus;
   admin_confirmation_pending: boolean;
+}
+
+export interface Notification {
+  id: number;
+  civic_issue_id: number | null;
+  kind: string;
+  title: string;
+  message: string;
+  is_read: boolean;
+  created_at: string;
 }
 
 export interface DashboardMetrics {
@@ -250,6 +316,7 @@ export interface DashboardMetrics {
   avg_resolution_hours: number | null;
   by_category: Record<string, number>;
   by_status: Record<string, number>;
+  by_department: Record<string, number>;
 }
 
 export interface MapPoint {
@@ -288,6 +355,9 @@ export const STATUS_LABELS: Record<string, string> = {
   in_progress: "In Progress",
   resolved: "Resolved",
   rejected: "Rejected",
+  awaiting_verification: "Awaiting Verification",
+  disputed: "Disputed",
+  reopened: "Reopened",
   submitted: "Submitted",
   triaged: "Triaged",
   merged: "Merged",

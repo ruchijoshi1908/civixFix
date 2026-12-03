@@ -1,5 +1,7 @@
 import type {
   ComplaintSubmitResponse,
+  ComplaintClassification,
+  IssueCategory,
   Complaint,
   CivicIssueSummary,
   CivicIssueDetail,
@@ -10,6 +12,7 @@ import type {
   CitizenOtpRequestResponse,
   FieldWorkEvidence,
   CompletionEvidenceResponse,
+  Notification,
   WorkerRoster,
   WorkerOverview,
 } from "./types";
@@ -62,6 +65,7 @@ export interface SubmitComplaintPayload {
   photo_latitude?: number;
   photo_longitude?: number;
   photo_capture_mode?: string;
+  selected_category?: IssueCategory;
   image?: File | null;
 }
 
@@ -98,6 +102,32 @@ export const api = {
     return request<AuthUser>("/auth/me");
   },
 
+  getDemoStatus() {
+    return request<{
+      demo_mode: boolean;
+      isolated_database: boolean;
+      message: string;
+    }>("/demo/status");
+  },
+
+  resetDemo() {
+    return request<{ reset: boolean; message: string }>("/demo/reset", { method: "POST" });
+  },
+
+  getNotifications(unreadOnly = false) {
+    return request<Notification[]>(
+      `/notifications${unreadOnly ? "?unread_only=true" : ""}`,
+    );
+  },
+
+  markNotificationRead(id: number) {
+    return request<Notification>(`/notifications/${id}/read`, { method: "POST" });
+  },
+
+  markAllNotificationsRead() {
+    return request<{ marked_read: number }>("/notifications/read-all", { method: "POST" });
+  },
+
   submitComplaint(payload: SubmitComplaintPayload): Promise<ComplaintSubmitResponse> {
     const form = new FormData();
     form.append("raw_text", payload.raw_text);
@@ -107,12 +137,94 @@ export const api = {
     if (payload.photo_latitude != null) form.append("photo_latitude", String(payload.photo_latitude));
     if (payload.photo_longitude != null) form.append("photo_longitude", String(payload.photo_longitude));
     if (payload.photo_capture_mode) form.append("photo_capture_mode", payload.photo_capture_mode);
+    if (payload.selected_category) form.append("selected_category", payload.selected_category);
     if (payload.image) form.append("image", payload.image);
 
     return request<ComplaintSubmitResponse>("/complaints", {
       method: "POST",
       body: form,
     });
+  },
+
+  classifyComplaint(raw_text: string, language?: string) {
+    return request<ComplaintClassification>("/complaints/classify", {
+      method: "POST",
+      body: JSON.stringify({ raw_text, language }),
+    });
+  },
+
+  suggestDuplicates(payload: {
+    raw_text: string;
+    language?: string;
+    latitude?: number;
+    longitude?: number;
+    category?: IssueCategory;
+  }) {
+    return request<{
+      category: IssueCategory;
+      suggestions: Array<{
+        complaint_id: number;
+        complaint_code: string;
+        civic_issue_id: number | null;
+        similarity: number;
+        text_similarity: number;
+        location_similarity: number;
+        distance_meters: number | null;
+        shared_terms: string[];
+      }>;
+      probable_duplicate: boolean;
+      best_match: {
+        complaint_id: number;
+        complaint_code: string;
+        civic_issue_id: number | null;
+        similarity: number;
+        text_similarity: number;
+        location_similarity: number;
+        distance_meters: number | null;
+        shared_terms: string[];
+      } | null;
+    }>("/complaints/duplicate-suggestions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  supportComplaint(complaintCode: string) {
+    return request<{ supported: boolean; support_count: number }>(
+      `/complaints/${complaintCode}/support`,
+      { method: "POST" },
+    );
+  },
+
+  verifyResolution(complaintCode: string) {
+    return request<Complaint>(
+      `/complaints/${complaintCode}/verify-resolution`,
+      { method: "POST" },
+    );
+  },
+
+  disputeResolution(complaintCode: string, reason: string) {
+    return request<Complaint>(
+      `/complaints/${complaintCode}/dispute-resolution`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      },
+    );
+  },
+
+  reviewAiCategory(
+    complaintCode: string,
+    category: IssueCategory,
+    note?: string,
+  ) {
+    return request<Complaint>(
+      `/complaints/${complaintCode}/ai-category-review`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ category, note: note?.trim() || undefined }),
+      },
+    );
   },
 
   getMyComplaints() {
@@ -186,6 +298,26 @@ export const api = {
     });
   },
 
+  updateDeadline(id: number, dueAt: string, reason: string) {
+    return request<CivicIssueDetail>(`/civic-issues/${id}/deadline`, {
+      method: "PATCH",
+      body: JSON.stringify({ due_at: dueAt, reason }),
+    });
+  },
+
+  escalateOverdue() {
+    return request<{ escalated_or_updated: number }>("/civic-issues/escalate-overdue", {
+      method: "POST",
+    });
+  },
+
+  reopenIssue(id: number, reason: string, assignedTo?: string) {
+    return request<CivicIssueDetail>(`/civic-issues/${id}/reopen`, {
+      method: "POST",
+      body: JSON.stringify({ reason, assigned_to: assignedTo || undefined }),
+    });
+  },
+
   decideCompletionEvidence(issueId: number, evidenceId: number, approved: boolean, note?: string) {
     return request<CompletionEvidenceResponse>(
       `/civic-issues/${issueId}/completion-evidence/${evidenceId}/decision`,
@@ -202,6 +334,18 @@ export const api = {
 
   getMapPoints() {
     return request<MapPoint[]>("/dashboard/map");
+  },
+  getHotspots() {
+    return request<{
+      hotspots: Array<{
+        latitude: number;
+        longitude: number;
+        issue_count: number;
+        complaint_count: number;
+        categories: string[];
+        issue_ids: number[];
+      }>;
+    }>("/dashboard/hotspots");
   },
 
   getFieldOfficerIssues() {
@@ -225,12 +369,14 @@ export const api = {
     latitude: number,
     longitude: number,
     note?: string,
+    evidencePhase: "before" | "after" = "after",
   ) {
     const form = new FormData();
     form.append("photo", photo);
     form.append("latitude", String(latitude));
     form.append("longitude", String(longitude));
     form.append("capture_mode", "live_camera");
+    form.append("evidence_phase", evidencePhase);
     if (note?.trim()) form.append("note", note.trim());
     return request<FieldWorkEvidence>(`/field-officer/issues/${id}/evidence`, {
       method: "POST",

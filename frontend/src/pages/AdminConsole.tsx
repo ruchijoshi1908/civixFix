@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import OperationsMap from "../components/map/OperationsMap";
-import type { CivicIssueDetail, CivicIssueSummary, CompletionEvidence, DashboardMetrics, MapPoint, WorkerRoster } from "../types";
+import type { CivicIssueDetail, CivicIssueSummary, CompletionEvidence, DashboardMetrics, MapPoint, WorkerRoster, IssueCategory } from "../types";
 import { CATEGORY_LABELS, DEPARTMENT_NAMES, SERVICE_CATEGORY_ORDER, STATUS_LABELS } from "../types";
 
 function priorityClass(priority: string) {
@@ -91,12 +91,24 @@ export default function AdminConsole() {
   const [note, setNote] = useState("");
   const [officer, setOfficer] = useState("");
   const [evidenceDecisionBusy, setEvidenceDecisionBusy] = useState<number | null>(null);
+  const [aiReviewCategory, setAiReviewCategory] = useState<IssueCategory>("pothole");
+  const [aiReviewNote, setAiReviewNote] = useState("");
+  const [deadlineValue, setDeadlineValue] = useState("");
+  const [deadlineReason, setDeadlineReason] = useState("");
+  const [reopenReason, setReopenReason] = useState("");
+  const [hotspots, setHotspots] = useState<Array<{
+    latitude: number;
+    longitude: number;
+    issue_count: number;
+    complaint_count: number;
+    categories: string[];
+  }>>([]);
 
   const load = async () => {
     setLoading(true);
     setError("");
     try {
-      const [m, p, i, w] = await Promise.all([
+      const [m, p, i, w, h] = await Promise.all([
         api.getMetrics(),
         api.getMapPoints(),
         api.listCivicIssues({
@@ -107,11 +119,13 @@ export default function AdminConsole() {
           department: department !== "all" ? department : undefined,
         }),
         api.getWorkerRoster(),
+        api.getHotspots(),
       ]);
       setMetrics(m);
       setPoints(p);
       setIssues(i);
       setWorkers(w);
+      setHotspots(h.hotspots);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load admin command center");
     } finally {
@@ -179,6 +193,16 @@ export default function AdminConsole() {
     setOfficer(current?.name ?? matchingWorkers[0]?.name ?? "");
   }, [detail, matchingWorkers]);
 
+  useEffect(() => {
+    if (detail) {
+      setAiReviewCategory(detail.category);
+      setAiReviewNote("");
+      setDeadlineValue(detail.sla_record?.due_at ? new Date(detail.sla_record.due_at).toISOString().slice(0, 16) : "");
+      setDeadlineReason("");
+      setReopenReason("");
+    }
+  }, [detail]);
+
   const escalation = ordered.filter((issue) => issue.priority_band === "CRITICAL" || issue.sla_record?.state === "breached" || issue.sla_record?.state === "at_risk").slice(0, 6);
 
   const exportCsv = () => {
@@ -199,6 +223,86 @@ export default function AdminConsole() {
       setDetail(await api.getCivicIssue(id));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to open the case");
+    }
+  };
+
+  const reviewComplaintCategory = async (complaintCode: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      await api.reviewAiCategory(complaintCode, aiReviewCategory, aiReviewNote);
+      if (detail) await openCase(detail.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to review AI category");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateDeadline = async () => {
+    if (!detail || !deadlineValue || deadlineReason.trim().length < 5) {
+      setError("Choose a deadline and provide an update reason.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api.updateDeadline(detail.id, new Date(deadlineValue).toISOString(), deadlineReason);
+      await openCase(detail.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to update deadline");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reopenCase = async () => {
+    if (!detail || reopenReason.trim().length < 5) {
+      setError("Provide a reopening reason.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api.reopenIssue(detail.id, reopenReason, officer || undefined);
+      await openCase(detail.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reopen the complaint");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runEscalations = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.escalateOverdue();
+      await load();
+      setError(result.escalated_or_updated > 0
+        ? `${result.escalated_or_updated} overdue case(s) escalated.`
+        : "No new overdue escalations.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to run escalations");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetDemo = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.resetDemo();
+      await load();
+      setError(result.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Demo reset is unavailable");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -266,8 +370,8 @@ export default function AdminConsole() {
       <main className="flex-1 min-w-0">
         <div className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
           <div className="max-w-[1550px] mx-auto px-5 md:px-8 py-4">
-            <div className="flex flex-wrap gap-3 items-center"><div className="md:hidden font-display font-extrabold text-lg">CivicFix</div><div className="relative flex-1 min-w-[250px]"><input className="input-ui !rounded-xl" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search issue ID, complaint, citizen, phone or location…" /></div><button onClick={exportCsv} className="btn-secondary !py-2.5">Export CSV</button><Link to="/" className="text-sm font-semibold text-slate-500 hover:text-slate-800">Exit</Link></div>
-            <div className="flex flex-wrap gap-2 mt-3"><select value={status} onChange={(event) => setStatus(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All statuses</option><option value="open">Open / queue</option><option value="assigned">Assigned</option><option value="in_progress">In progress</option><option value="resolved">Resolved</option><option value="rejected">Rejected</option></select><select value={priority} onChange={(event) => setPriority(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All priority</option><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select><select value={category} onChange={(event) => setCategory(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All categories</option>{Object.entries(CATEGORY_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select><select value={department} onChange={(event) => setDepartment(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All service units</option>{DEPARTMENT_NAMES.map((name) => <option key={name} value={name}>{name}</option>)}</select><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)} className="input-ui !w-auto !py-2 text-sm"><option value="attention">Attention first</option><option value="priority">Priority first</option><option value="newest">Newest first</option></select></div>
+            <div className="flex flex-wrap gap-3 items-center"><div className="md:hidden font-display font-extrabold text-lg">CivicFix</div><div className="relative flex-1 min-w-[250px]"><input className="input-ui !rounded-xl" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search issue ID, complaint, citizen, phone or location…" /></div><button onClick={() => void runEscalations()} disabled={busy} className="btn-secondary !py-2.5">Run escalations</button><button onClick={() => void resetDemo()} disabled={busy} className="btn-secondary !py-2.5">Reset demo</button><button onClick={exportCsv} className="btn-secondary !py-2.5">Export CSV</button><Link to="/" className="text-sm font-semibold text-slate-500 hover:text-slate-800">Exit</Link></div>
+            <div className="flex flex-wrap gap-2 mt-3"><select value={status} onChange={(event) => setStatus(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All statuses</option><option value="open">Open / queue</option><option value="assigned">Assigned</option><option value="in_progress">In progress</option><option value="awaiting_verification">Awaiting verification</option><option value="disputed">Disputed</option><option value="reopened">Reopened</option><option value="resolved">Resolved</option><option value="rejected">Rejected</option></select><select value={priority} onChange={(event) => setPriority(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All priority</option><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select><select value={category} onChange={(event) => setCategory(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All categories</option>{Object.entries(CATEGORY_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select><select value={department} onChange={(event) => setDepartment(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All service units</option>{DEPARTMENT_NAMES.map((name) => <option key={name} value={name}>{name}</option>)}</select><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)} className="input-ui !w-auto !py-2 text-sm"><option value="attention">Attention first</option><option value="priority">Priority first</option><option value="newest">Newest first</option></select></div>
           </div>
         </div>
 
@@ -281,6 +385,38 @@ export default function AdminConsole() {
               <div className="card p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">Critical</div><div className="font-display text-3xl font-extrabold text-red-700 mt-1">{metrics?.critical_issues ?? "—"}</div></div>
               <div className="card p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">Resolved</div><div className="font-display text-3xl font-extrabold text-emerald-700 mt-1">{metrics?.resolved_issues ?? "—"}</div></div>
               <div className="card p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">SLA compliance</div><div className="font-display text-3xl font-extrabold mt-1">{metrics ? `${metrics.sla_compliance_pct}%` : "—"}</div></div>
+            </section>
+
+            <section className="mt-6 grid lg:grid-cols-[1.1fr_.9fr] gap-5">
+              <div className="card p-5">
+                <div className="text-[11px] uppercase tracking-widest text-slate-400">Recurring intelligence</div>
+                <h2 className="font-display text-2xl font-bold mt-1">Civic hotspots</h2>
+                <p className="text-sm text-slate-500 mt-2">Clusters combine mapped records within 250 metres and are calculated from current database records.</p>
+                {hotspots.length ? (
+                  <div className="mt-4 grid sm:grid-cols-2 gap-3">
+                    {hotspots.slice(0, 6).map((hotspot, index) => (
+                      <div key={`${hotspot.latitude}-${hotspot.longitude}`} className="rounded-2xl border border-slate-200 p-4">
+                        <div className="flex items-center justify-between gap-3"><strong>Hotspot {index + 1}</strong><span className="tag bg-red-50 text-red-700">{hotspot.complaint_count} reports</span></div>
+                        <div className="mt-2 font-mono text-xs text-slate-500">{hotspot.latitude.toFixed(4)}, {hotspot.longitude.toFixed(4)}</div>
+                        <div className="mt-3 text-xs text-slate-500">{hotspot.categories.map((categoryKey) => CATEGORY_LABELS[categoryKey] ?? categoryKey).join(", ")}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : <div className="mt-4 rounded-xl border border-dashed border-slate-200 p-5 text-sm text-slate-400">No geographic hotspots with at least two mapped cases.</div>}
+              </div>
+              <div className="card p-5">
+                <div className="text-[11px] uppercase tracking-widest text-slate-400">Department performance</div>
+                <h2 className="font-display text-2xl font-bold mt-1">Issue distribution</h2>
+                <div className="mt-4 space-y-3">
+                  {Object.entries(metrics?.by_department ?? {}).sort((a, b) => b[1] - a[1]).map(([department, count]) => (
+                    <div key={department}>
+                      <div className="flex items-center justify-between gap-3 text-sm"><span className="text-slate-600">{department}</span><strong>{count}</strong></div>
+                      <div className="mt-1 h-2 rounded-full bg-slate-100"><div className="h-2 rounded-full bg-indigo-500" style={{ width: `${metrics?.total_civic_issues ? Math.max(4, (count / metrics.total_civic_issues) * 100) : 0}%` }} /></div>
+                    </div>
+                  ))}
+                  {!metrics?.by_department && <div className="text-sm text-slate-400">No department distribution available.</div>}
+                </div>
+              </div>
             </section>
 
             <section className="mt-6">
@@ -306,7 +442,75 @@ export default function AdminConsole() {
           <div className="p-5 md:p-7 space-y-5">
             <div className="grid md:grid-cols-4 gap-3"><div className="card-soft p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">Assigned worker</div><div className="font-semibold mt-1">{detail.assigned_to ?? "Category queue"}</div><div className="text-xs text-slate-500 mt-1">{detail.assignment_note ?? "AI router decides from live capacity."}</div></div><div className="card-soft p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">SLA</div><div className="font-semibold mt-1">{detail.sla_record?.state ?? "—"}</div><div className="text-xs text-slate-500 mt-1">Due {detail.sla_record?.due_at ? new Date(detail.sla_record.due_at).toLocaleString() : "—"}</div></div><div className="card-soft p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">250 m zone</div><div className="font-semibold mt-1">{nearbyCount} mapped cases</div><div className="text-xs text-slate-500 mt-1">Geographic context only</div></div><div className="card-soft p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">Created</div><div className="font-semibold mt-1">{new Date(detail.created_at).toLocaleString()}</div><div className="text-xs text-slate-500 mt-1">{ageLabel(detail.created_at)} old</div></div></div>
 
-            <div className="grid lg:grid-cols-[1.05fr_.95fr] gap-5"><div className="card p-5"><div className="text-[11px] uppercase tracking-widest text-slate-400">Citizen reports</div><div className="space-y-3 mt-4">{detail.complaints.map((complaint) => <div key={complaint.id} className="rounded-2xl bg-slate-50 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono text-xs font-bold">{complaint.complaint_code}</span><span className="text-xs text-slate-400">{new Date(complaint.created_at).toLocaleString()}</span></div><p className="text-sm text-slate-700 mt-2">{complaint.raw_text}</p><div className="text-xs text-slate-500 mt-2">Citizen: {complaint.citizen_name ?? "Unknown"}</div>{complaint.attachments.map((attachment) => <img key={attachment.id} src={attachmentUrl(attachment.file_path)} alt="Citizen live complaint evidence" className="mt-3 w-full max-h-72 object-cover rounded-xl" />)}</div>)}</div></div><div className="card p-5"><div className="text-[11px] uppercase tracking-widest text-slate-400">Location</div><div className="font-semibold mt-2">{detail.location_text_raw ?? "Mapped coordinates"}</div>{detail.latitude != null && detail.longitude != null && <><div className="font-mono text-xs text-slate-500 mt-2">{detail.latitude.toFixed(6)}, {detail.longitude.toFixed(6)}</div><a className="btn-secondary inline-flex mt-4" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${detail.latitude},${detail.longitude}`}>Open map</a></>}<div className="mt-5 h-72 rounded-2xl overflow-hidden border border-slate-200"><OperationsMap points={points.filter((point) => point.category === detail.category)} selectedId={detail.id} onSelect={(id) => void openCase(id)} /></div><div className="mt-3 text-xs text-slate-400">250 m impact zone is shown on the operations map when the case has coordinates.</div></div></div>
+            <div className="grid md:grid-cols-2 gap-4">
+              <div className="card p-5">
+                <div className="text-[11px] uppercase tracking-widest text-slate-400">Deadline administration</div>
+                <div className="mt-3 text-sm text-slate-600">
+                  {detail.sla_record?.state === "breached"
+                    ? "Overdue"
+                    : detail.sla_record?.state === "at_risk"
+                      ? "Deadline at risk"
+                      : "Deadline active"}
+                  {detail.sla_record?.escalation_level
+                    ? ` · Escalation level ${detail.sla_record.escalation_level}`
+                    : ""}
+                </div>
+                <input
+                  type="datetime-local"
+                  className="input-ui mt-3"
+                  value={deadlineValue}
+                  onChange={(event) => setDeadlineValue(event.target.value)}
+                />
+                <input
+                  className="input-ui mt-2"
+                  value={deadlineReason}
+                  onChange={(event) => setDeadlineReason(event.target.value)}
+                  placeholder="Reason for deadline change"
+                />
+                <button type="button" className="btn-secondary mt-3 w-full" disabled={busy} onClick={() => void updateDeadline()}>
+                  Update deadline
+                </button>
+              </div>
+              <div className="card p-5">
+                <div className="text-[11px] uppercase tracking-widest text-slate-400">Reopen / reassign</div>
+                <textarea
+                  className="input-ui mt-3 min-h-20"
+                  value={reopenReason}
+                  onChange={(event) => setReopenReason(event.target.value)}
+                  placeholder="Reason for reopening"
+                />
+                <select className="input-ui mt-2" value={officer} onChange={(event) => setOfficer(event.target.value)}>
+                  <option value="">Keep current assignment</option>
+                  {matchingWorkers.map((worker) => <option key={worker.id} value={worker.name}>{worker.name}</option>)}
+                </select>
+                <button type="button" className="btn-secondary mt-3 w-full" disabled={busy} onClick={() => void reopenCase()}>
+                  Reopen complaint
+                </button>
+              </div>
+            </div>
+
+            <div className="card p-5">
+              <div className="text-[11px] uppercase tracking-widest text-slate-400">Activity audit trail</div>
+              {detail.activity_records?.length ? (
+                <div className="mt-4 space-y-3">
+                  {[...detail.activity_records].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).map((record) => (
+                    <div key={record.id} className="rounded-xl border border-slate-200 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <strong className="text-sm">{record.action}</strong>
+                        <time className="text-xs text-slate-400">{new Date(record.created_at).toLocaleString()}</time>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-1">{record.actor}{record.previous_value ? ` · ${record.previous_value} → ${record.new_value ?? "—"}` : record.new_value ? ` · ${record.new_value}` : ""}</div>
+                      {record.reason && <p className="text-sm text-slate-600 mt-2">{record.reason}</p>}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="mt-3 text-sm text-slate-400">No activity records yet.</div>
+              )}
+            </div>
+
+            <div className="grid lg:grid-cols-[1.05fr_.95fr] gap-5"><div className="card p-5"><div className="text-[11px] uppercase tracking-widest text-slate-400">Citizen reports</div><div className="space-y-3 mt-4">{detail.complaints.map((complaint) => <div key={complaint.id} className="rounded-2xl bg-slate-50 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono text-xs font-bold">{complaint.complaint_code}</span><span className="text-xs text-slate-400">{new Date(complaint.created_at).toLocaleString()}</span></div><p className="text-sm text-slate-700 mt-2">{complaint.raw_text}</p>            <div className="text-xs text-slate-500 mt-2">Citizen: {complaint.citizen_name ?? "Unknown"}</div>
+            {complaint.ai_predicted_category && <div className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50/60 p-3"><div className="text-xs font-semibold text-indigo-800">AI: {CATEGORY_LABELS[complaint.ai_predicted_category]} · {complaint.ai_category_confidence == null ? "No confidence" : `${Math.round(complaint.ai_category_confidence * 100)}% confidence`}</div>{complaint.category_correction && <div className="text-xs text-slate-600 mt-1">Citizen correction: {CATEGORY_LABELS[complaint.category_correction]}</div>}<div className="text-xs text-slate-500 mt-1">Review status: {complaint.ai_review_status ?? "not reviewed"}</div>{complaint.ai_review_status === "needs_review" && <div className="mt-3 flex flex-wrap gap-2"><select value={aiReviewCategory} onChange={(event) => setAiReviewCategory(event.target.value as IssueCategory)} className="input-ui !w-auto !py-2 text-sm">{Object.entries(CATEGORY_LABELS).map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select><input value={aiReviewNote} onChange={(event) => setAiReviewNote(event.target.value)} className="input-ui !w-auto !py-2 text-sm" placeholder="Review note" /><button type="button" className="btn-secondary" disabled={busy} onClick={() => void reviewComplaintCategory(complaint.complaint_code)}>Review category</button></div>}</div>}{complaint.attachments.map((attachment) => <img key={attachment.id} src={attachmentUrl(attachment.file_path)} alt="Citizen live complaint evidence" className="mt-3 w-full max-h-72 object-cover rounded-xl" />)}</div>)}</div></div><div className="card p-5"><div className="text-[11px] uppercase tracking-widest text-slate-400">Location</div><div className="font-semibold mt-2">{detail.location_text_raw ?? "Mapped coordinates"}</div>{detail.latitude != null && detail.longitude != null && <><div className="font-mono text-xs text-slate-500 mt-2">{detail.latitude.toFixed(6)}, {detail.longitude.toFixed(6)}</div><a className="btn-secondary inline-flex mt-4" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${detail.latitude},${detail.longitude}`}>Open map</a></>}<div className="mt-5 h-72 rounded-2xl overflow-hidden border border-slate-200"><OperationsMap points={points.filter((point) => point.category === detail.category)} selectedId={detail.id} onSelect={(id) => void openCase(id)} /></div><div className="mt-3 text-xs text-slate-400">250 m impact zone is shown on the operations map when the case has coordinates.</div></div></div>
 
             <div className="card p-5">
               <div className="flex flex-wrap items-end justify-between gap-3">

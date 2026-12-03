@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import PageFrame from "../components/common/PageFrame";
 import { useAuth } from "../auth";
 import { useLanguage } from "../i18n";
+import { api } from "../api";
 
 function normalizePhone(value: string) {
   return value.replace(/\D/g, "").slice(-10);
@@ -62,6 +63,13 @@ export default function AuthPage({
     useState("");
   const [busy, setBusy] =
     useState(false);
+  const [demoMode, setDemoMode] = useState(false);
+
+  useEffect(() => {
+    api.getDemoStatus()
+      .then((status) => setDemoMode(status.demo_mode))
+      .catch(() => setDemoMode(false));
+  }, []);
 
   useEffect(() => {
     if (
@@ -260,6 +268,67 @@ export default function AuthPage({
     }
   };
 
+  const launchDemoCitizen = async () => {
+    setPortal("citizen");
+    setName("Demo Citizen");
+    setPhone("9876543210");
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      const response = await requestCitizenOtp({
+        phone: "9876543210",
+        name: "Demo Citizen",
+        language,
+      });
+      setDemoOtp(response.demo_otp ?? "");
+      setDeliveryMode(response.delivery_mode);
+      setExpiresIn(response.expires_in_seconds);
+      setRetryAfter(response.retry_after_seconds);
+      setInfo("Demo citizen OTP ready. This is fictional local demo login.");
+      setCitizenStep("otp");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to prepare demo citizen login");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const launchDemoAdmin = async () => {
+    setPortal("admin");
+    setAdminEmail("admin@civicfix.local");
+    setAdminPassword("Admin@12345");
+    setError("");
+    setBusy(true);
+    try {
+      const user = await login("admin@civicfix.local", "Admin@12345");
+      navigate("/admin", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to start demo admin");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const launchDemoOfficer = async () => {
+    setPortal("field_officer");
+    setFieldOfficerEmail("pothole.worker01@civicfix.local");
+    setFieldOfficerPassword("CivicFix#Pothole01");
+    setError("");
+    setBusy(true);
+    try {
+      const user = await login(
+        "pothole.worker01@civicfix.local",
+        "CivicFix#Pothole01",
+      );
+      navigate(user.role === "field_officer" ? "/field-officer" : "/login", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to start demo officer");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <PageFrame>
       <section className="auth-shell citizen-shell">
@@ -270,6 +339,18 @@ export default function AuthPage({
           <h1>{t("auth.pageTitle")}</h1>
           <p>{t("auth.pageCopy")}</p>
         </div>
+
+        {demoMode && (
+          <div className="mb-5 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4">
+            <div className="text-[11px] uppercase tracking-widest text-indigo-700 font-bold">Isolated teacher/demo mode</div>
+            <p className="mt-1 text-sm text-slate-600">Use fictional accounts and the shared demo database. OTP and notification labels are simulated/local integrations.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" className="btn-primary" disabled={busy} onClick={() => void launchDemoCitizen()}>Demo citizen</button>
+              <button type="button" className="btn-secondary" disabled={busy} onClick={() => void launchDemoAdmin()}>Demo admin</button>
+              <button type="button" className="btn-secondary" disabled={busy} onClick={() => void launchDemoOfficer()}>Demo field officer</button>
+            </div>
+          </div>
+        )}
 
         <div className="auth-layout">
           <div className="auth-intro">

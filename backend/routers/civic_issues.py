@@ -33,6 +33,18 @@ VALID_TRANSITIONS = {
     },
     models.IssueStatus.RESOLVED.value: set(),
     models.IssueStatus.REJECTED.value: set(),
+    models.IssueStatus.AWAITING_VERIFICATION.value: {
+        models.IssueStatus.RESOLVED.value,
+        models.IssueStatus.DISPUTED.value,
+    },
+    models.IssueStatus.DISPUTED.value: {
+        models.IssueStatus.REOPENED.value,
+        models.IssueStatus.ASSIGNED.value,
+    },
+    models.IssueStatus.REOPENED.value: {
+        models.IssueStatus.ASSIGNED.value,
+        models.IssueStatus.IN_PROGRESS.value,
+    },
 }
 
 
@@ -43,6 +55,9 @@ def _sync_complaint_statuses(issue: models.CivicIssue) -> None:
         models.IssueStatus.IN_PROGRESS.value: models.ComplaintStatus.IN_PROGRESS.value,
         models.IssueStatus.RESOLVED.value: models.ComplaintStatus.RESOLVED.value,
         models.IssueStatus.REJECTED.value: models.ComplaintStatus.REJECTED.value,
+        models.IssueStatus.AWAITING_VERIFICATION.value: models.ComplaintStatus.AWAITING_VERIFICATION.value,
+        models.IssueStatus.DISPUTED.value: models.ComplaintStatus.DISPUTED.value,
+        models.IssueStatus.REOPENED.value: models.ComplaintStatus.REOPENED.value,
     }
     mapped = status_map.get(issue.status)
     if mapped is None:
@@ -74,6 +89,7 @@ def _load_issue(db: Session, issue_id: int):
             joinedload(models.CivicIssue.completion_evidence),
             joinedload(models.CivicIssue.status_history),
             joinedload(models.CivicIssue.sla_record),
+            joinedload(models.CivicIssue.activity_records),
         )
         .filter(models.CivicIssue.id == issue_id)
         .first()
@@ -93,6 +109,7 @@ def list_civic_issues(
         require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
     ),
 ):
+    sla_utils.escalate_overdue(db)
     query = (
         db.query(models.CivicIssue)
         .options(joinedload(models.CivicIssue.sla_record))
@@ -220,6 +237,16 @@ def update_status(
             note=payload.note,
         )
     )
+    db.add(
+        models.ActivityRecord(
+            civic_issue_id=issue.id,
+            action="Officer status update",
+            previous_value=old_status,
+            new_value=new_status,
+            actor=actor,
+            reason=payload.note,
+        )
+    )
     _sync_complaint_statuses(issue)
     if issue.assigned_to:
         worker = db.query(models.User).filter(
@@ -230,6 +257,126 @@ def update_status(
             refresh_worker_status(db, worker)
     if new_status in {models.IssueStatus.RESOLVED.value, models.IssueStatus.REJECTED.value}:
         fill_queue_for_category(db, issue.category)
+    from ..notifications import notify_issue_citizens
+    notify_issue_citizens(
+        db,
+        issue,
+        kind="status_change",
+        title="Complaint status changed",
+        message=f"{issue.issue_code} is now {new_status.replace('_', ' ')}.",
+    )
+    db.commit()
+    return get_civic_issue(issue_id, db, current_user)
+
+
+@router.patch("/{issue_id}/deadline", response_model=schemas.CivicIssueOut)
+def update_deadline(
+    issue_id: int,
+    payload: schemas.DeadlineUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    issue = db.get(models.CivicIssue, issue_id)
+    if not issue:
+        raise HTTPException(404, "Civic issue not found")
+    if issue.status in {models.IssueStatus.RESOLVED.value, models.IssueStatus.REJECTED.value}:
+        raise HTTPException(400, "Resolved or rejected cases cannot receive a new active deadline.")
+    due_at = payload.due_at
+    if due_at.tzinfo is None:
+        due_at = due_at.replace(tzinfo=timezone.utc)
+    sla_utils.update_deadline(
+        db,
+        issue,
+        due_at,
+        payload.reason,
+        current_user.name,
+    )
+    from ..notifications import notify_issue_citizens
+    notify_issue_citizens(
+        db,
+        issue,
+        kind="deadline_updated",
+        title="Deadline updated",
+        message=f"The resolution deadline is now {due_at.isoformat()}.",
+    )
+    db.commit()
+    return get_civic_issue(issue_id, db, current_user)
+
+
+@router.post("/escalate-overdue")
+def escalate_overdue(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    count = sla_utils.escalate_overdue(db)
+    return {"escalated_or_updated": count}
+
+
+@router.post("/{issue_id}/reopen", response_model=schemas.CivicIssueOut)
+def reopen_issue(
+    issue_id: int,
+    payload: schemas.ReopenIssueRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    issue = db.get(models.CivicIssue, issue_id)
+    if not issue:
+        raise HTTPException(404, "Civic issue not found")
+    if issue.status not in {
+        models.IssueStatus.DISPUTED.value,
+        models.IssueStatus.RESOLVED.value,
+        models.IssueStatus.REJECTED.value,
+        models.IssueStatus.AWAITING_VERIFICATION.value,
+    }:
+        raise HTTPException(400, "Only disputed or completed cases can be reopened.")
+
+    old_status = issue.status
+    issue.status = models.IssueStatus.REOPENED.value
+    issue.resolved_at = None
+    if issue.sla_record:
+        issue.sla_record.resolved_at = None
+        sla_utils.recompute_state(issue.sla_record)
+    if payload.assigned_to:
+        officer = (
+            db.query(models.User)
+            .filter(models.User.role == models.Role.FIELD_OFFICER.value)
+            .filter(or_(models.User.name == payload.assigned_to, models.User.email == payload.assigned_to))
+            .first()
+        )
+        if officer is None:
+            raise HTTPException(404, "Field worker account not found")
+        if officer.service_category != issue.category or not officer.is_active:
+            raise HTTPException(400, "Worker must be active and provisioned for this category.")
+        previous = issue.assigned_to
+        issue.assigned_to = officer.name
+        issue.assigned_at = datetime.now(timezone.utc)
+        issue.assignment_source = "Admin reopening"
+        issue.assignment_note = payload.reason.strip()
+        issue.status = models.IssueStatus.ASSIGNED.value
+        db.add(models.ActivityRecord(
+            civic_issue_id=issue.id,
+            action="Reassignment",
+            previous_value=previous,
+            new_value=officer.name,
+            actor=current_user.name,
+            reason=payload.reason.strip(),
+        ))
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Complaint reopened",
+        previous_value=old_status,
+        new_value=issue.status,
+        actor=current_user.name,
+        reason=payload.reason.strip(),
+    ))
+    db.add(models.StatusHistory(
+        civic_issue_id=issue.id,
+        from_status=old_status,
+        to_status=issue.status,
+        changed_by=current_user.name,
+        note=payload.reason.strip(),
+    ))
+    _sync_complaint_statuses(issue)
     db.commit()
     return get_civic_issue(issue_id, db, current_user)
 
@@ -296,7 +443,31 @@ def assign_issue(
         ).first()
         if previous:
             refresh_worker_status(db, previous)
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Officer reassigned",
+        previous_value=previous_assigned,
+        new_value=officer.name,
+        actor=current_user.name,
+        reason=payload.changed_by or "Manual assignment",
+    ))
     refresh_worker_status(db, officer)
+    from ..notifications import add_notification, notify_issue_citizens
+    add_notification(
+        db,
+        recipient_id=officer.id,
+        civic_issue_id=issue.id,
+        kind="assignment",
+        title="Complaint assigned",
+        message=f"{issue.issue_code} was assigned to you.",
+    )
+    notify_issue_citizens(
+        db,
+        issue,
+        kind="assignment",
+        title="Complaint assigned",
+        message=f"{issue.issue_code} is assigned to a field officer.",
+    )
     db.commit()
     return get_civic_issue(issue_id, db, current_user)
 

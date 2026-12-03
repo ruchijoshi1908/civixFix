@@ -10,7 +10,9 @@ import PageFrame from "../components/common/PageFrame";
 import { useAuth } from "../auth";
 import { useLanguage, SPEECH_LOCALES } from "../i18n";
 import { api } from "../api";
+import { CATEGORY_LABELS, type IssueCategory } from "../types";
 import type {
+  ComplaintClassification,
   ComplaintSubmitResponse,
 } from "../types";
 
@@ -125,7 +127,11 @@ function Result({
         </div>
 
         <span className="success-badge">
-          {t("result.complete")}
+          {t(
+            result.classification_method === "citizen-selected-fallback"
+              ? "result.manualTriageComplete"
+              : "result.complete",
+          )}
         </span>
       </div>
 
@@ -162,11 +168,23 @@ function Result({
             <div>
               <span>{t("result.issueType")}</span>
               <strong>{category}</strong>
-              <small>
-                {Math.round(
-                  (result.complaint.category_confidence ?? 0) * 100,
-                )}% {t("result.confidence")}
-              </small>
+              {result.predicted_category &&
+              result.predicted_category !== result.complaint.category ? (
+                <small>
+                  {t("result.aiSuggestedCategory")}:{" "}
+                  {categoryLabel(result.predicted_category)} ·{" "}
+                  {Math.round((result.complaint.category_confidence ?? 0) * 100)}%{" "}
+                  {t("result.confidence")}
+                </small>
+              ) : result.classification_method === "citizen-selected-fallback" ? (
+                <small>{t("result.fallbackCategory")}</small>
+              ) : (
+                <small>
+                  {Math.round(
+                    (result.complaint.category_confidence ?? 0) * 100,
+                  )}% {t("result.confidence")}
+                </small>
+              )}
             </div>
 
             <div>
@@ -365,6 +383,7 @@ export default function ReportIssue() {
   const {
     t,
     language,
+    categoryLabel,
   } = useLanguage();
 
   const [text, setText] = useState("");
@@ -401,6 +420,31 @@ export default function ReportIssue() {
     useState<ComplaintSubmitResponse | null>(
       null,
     );
+  const [categorySuggestion, setCategorySuggestion] =
+    useState<ComplaintClassification | null>(null);
+  const [selectedCategory, setSelectedCategory] =
+    useState<IssueCategory | "">("");
+  const [classifying, setClassifying] = useState(false);
+  const [classificationError, setClassificationError] = useState("");
+  const [duplicateSuggestions, setDuplicateSuggestions] = useState<
+    Array<{
+      complaint_code: string;
+      similarity: number;
+      distance_meters: number | null;
+      shared_terms: string[];
+    }>
+  >([]);
+  const [probableDuplicate, setProbableDuplicate] = useState(false);
+
+  const categoryOptions: IssueCategory[] = [
+    "pothole",
+    "garbage",
+    "streetlight",
+    "drainage",
+    "road_infrastructure",
+    "water_supply",
+    "other",
+  ];
 
   const recognitionRef =
     useRef<SpeechRecognitionLike | null>(
@@ -414,6 +458,45 @@ export default function ReportIssue() {
   const locationCaptured =
     latitude !== undefined &&
     longitude !== undefined;
+
+  const suggestCategory = async () => {
+    if (text.trim().length < 8) {
+      setClassificationError(t("report.descriptionRequired"));
+      return;
+    }
+
+    setClassifying(true);
+    setClassificationError("");
+    try {
+      const suggestion = await api.classifyComplaint(text.trim(), language);
+      setCategorySuggestion(suggestion);
+      setSelectedCategory((current) => current || suggestion.category);
+      if (locationCaptured) {
+        const duplicates = await api.suggestDuplicates({
+          raw_text: text.trim(),
+          language,
+          latitude,
+          longitude,
+          category: suggestion.category,
+        });
+        setDuplicateSuggestions(
+          duplicates.suggestions.map((item) => ({
+            complaint_code: item.complaint_code,
+            similarity: item.similarity,
+            distance_meters: item.distance_meters,
+            shared_terms: item.shared_terms,
+          })),
+        );
+        setProbableDuplicate(duplicates.probable_duplicate);
+      }
+    } catch (err) {
+      setClassificationError(
+        err instanceof Error ? err.message : t("report.aiUnavailable"),
+      );
+    } finally {
+      setClassifying(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -451,6 +534,8 @@ export default function ReportIssue() {
         setLocationAccuracy(
           position.coords.accuracy,
         );
+        setDuplicateSuggestions([]);
+        setProbableDuplicate(false);
         setError("");
       },
       () => {
@@ -544,6 +629,9 @@ export default function ReportIssue() {
         transcript.trim();
 
       if (clean) {
+        setCategorySuggestion(null);
+        setSelectedCategory("");
+        setClassificationError("");
         setText((previous) =>
           previous.trim()
             ? `${previous.trim()} ${clean}`
@@ -731,6 +819,11 @@ export default function ReportIssue() {
       return;
     }
 
+    if (classificationError && !selectedCategory) {
+      setError(t("report.selectCategoryForFallback"));
+      return;
+    }
+
     if (
       photoCaptureMode === "live_camera" &&
       photoLatitude !== undefined &&
@@ -755,6 +848,7 @@ export default function ReportIssue() {
         await api.submitComplaint({
           raw_text: text.trim(),
           language,
+          selected_category: selectedCategory || undefined,
           citizen_name:
             user?.name,
           citizen_phone:
@@ -794,6 +888,11 @@ export default function ReportIssue() {
     clearImage();
     setError("");
     setVoiceError("");
+    setCategorySuggestion(null);
+    setSelectedCategory("");
+    setClassificationError("");
+    setDuplicateSuggestions([]);
+    setProbableDuplicate(false);
     setLatitude(undefined);
     setLongitude(undefined);
     setLocationAccuracy(null);
@@ -870,9 +969,14 @@ export default function ReportIssue() {
                 <textarea
                   value={text}
                   onChange={(event) =>
-                    setText(
-                      event.target.value,
-                    )
+                    {
+                      setText(event.target.value);
+                      setCategorySuggestion(null);
+                      setSelectedCategory("");
+                      setClassificationError("");
+                      setDuplicateSuggestions([]);
+                      setProbableDuplicate(false);
+                    }
                   }
                   className="input-ui report-textarea"
                   placeholder={t(
@@ -915,6 +1019,83 @@ export default function ReportIssue() {
                 {voiceError && (
                   <div className="field-error">
                     {voiceError}
+                  </div>
+                )}
+              </div>
+
+              <div className="field-block">
+                <label className="field-title" htmlFor="selected-category">
+                  {t("report.issueType")}
+                </label>
+                <p className="field-help">{t("report.categoryPrompt")}</p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <select
+                    id="selected-category"
+                    className="input-ui"
+                    value={selectedCategory}
+                    onChange={(event) => {
+                      const value = event.target.value as IssueCategory | "";
+                      setSelectedCategory(value);
+                      if (value) setClassificationError("");
+                    }}
+                  >
+                    <option value="">{t("report.categoryAutomatic")}</option>
+                    {categoryOptions.map((category) => (
+                      <option key={category} value={category}>
+                        {categoryLabel(category) || CATEGORY_LABELS[category]}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="text-link-button"
+                    onClick={() => void suggestCategory()}
+                    disabled={classifying || text.trim().length < 8}
+                  >
+                    {classifying
+                      ? t("report.gettingAiCategory")
+                      : t("report.getAiCategory")}
+                  </button>
+                </div>
+                {categorySuggestion && (
+                  <div className="mt-2 text-sm text-slate-600" aria-live="polite">
+                    {t("report.aiSuggested")}:{" "}
+                    <strong>
+                      {categoryLabel(categorySuggestion.category) ||
+                        CATEGORY_LABELS[categorySuggestion.category]}
+                    </strong>{" "}
+                    · {Math.round(categorySuggestion.confidence * 100)}%{" "}
+                    {t("result.confidence")}
+                  </div>
+                )}
+                {classificationError && (
+                  <div className="field-error" role="status">
+                    {classificationError}
+                  </div>
+                )}
+                {duplicateSuggestions.length > 0 && (
+                  <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                    <strong>
+                      {probableDuplicate
+                        ? "Probable existing complaint found"
+                        : "Possible related complaints"}
+                    </strong>
+                    <ul className="mt-2 space-y-1">
+                      {duplicateSuggestions.slice(0, 3).map((match) => (
+                        <li key={match.complaint_code}>
+                          {match.complaint_code} · {Math.round(match.similarity * 100)}% similar
+                          {match.distance_meters != null
+                            ? ` · ${Math.round(match.distance_meters)} m away`
+                            : ""}
+                          {match.shared_terms.length
+                            ? ` · ${match.shared_terms.slice(0, 3).join(", ")}`
+                            : ""}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-2 text-xs">
+                      Review these cases before submitting. Supporting an existing complaint does not prevent a new report.
+                    </p>
                   </div>
                 )}
               </div>

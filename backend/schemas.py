@@ -87,6 +87,35 @@ class ComplaintCreate(BaseModel):
     longitude: Optional[float] = None
 
 
+class ComplaintClassificationRequest(BaseModel):
+    raw_text: str
+    language: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    category: Optional[str] = None
+
+    @field_validator("raw_text")
+    @classmethod
+    def validate_raw_text(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 8:
+            raise ValueError("Please describe the issue in at least 8 characters.")
+        return value
+
+
+class ComplaintClassificationOut(BaseModel):
+    category: str
+    confidence: float
+    key_terms: list[str]
+    severity_hint: int
+    language_code: str
+    language_name: str
+    language_confidence: float
+    classification_method: str
+    uncertain: bool = False
+    review_reason: Optional[str] = None
+
+
 class AttachmentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -107,6 +136,28 @@ class DuplicateInfoOut(BaseModel):
     similarity: Optional[float] = None
     shared_terms: List[str] = []
     civic_issue_code: Optional[str] = None
+    all_matches: List[dict] = []
+
+
+class AiCategoryReviewCreate(BaseModel):
+    category: str
+    note: Optional[str] = None
+
+    @field_validator("category")
+    @classmethod
+    def validate_category(cls, value: str) -> str:
+        valid = {
+            "pothole",
+            "garbage",
+            "streetlight",
+            "drainage",
+            "road_infrastructure",
+            "water_supply",
+            "other",
+        }
+        if value not in valid:
+            raise ValueError("Choose a supported civic issue category.")
+        return value
 
 
 class WorkReviewOut(BaseModel):
@@ -155,6 +206,7 @@ class FieldWorkEvidenceOut(BaseModel):
     longitude: float
     note: Optional[str]
     uploaded_at: datetime
+    evidence_phase: str = "after"
 
 
 class CompletionEvidenceOut(BaseModel):
@@ -213,6 +265,14 @@ class ComplaintOut(BaseModel):
     category_confidence: Optional[float]
     category_terms: list = []
     severity_hint: Optional[int] = None
+    ai_predicted_category: Optional[str] = None
+    ai_category_confidence: Optional[float] = None
+    ai_category_terms: list = []
+    ai_review_status: Optional[str] = None
+    ai_review_note: Optional[str] = None
+    ai_reviewed_by: Optional[str] = None
+    ai_reviewed_at: Optional[datetime] = None
+    category_correction: Optional[str] = None
     location_text_raw: Optional[str]
     location_confidence: Optional[float] = None
     latitude: Optional[float]
@@ -240,6 +300,14 @@ class ComplaintOut(BaseModel):
                     "category_confidence": obj.category_confidence,
                     "category_terms": obj.category_terms or [],
                     "severity_hint": obj.severity_hint,
+                    "ai_predicted_category": getattr(obj, "ai_predicted_category", None),
+                    "ai_category_confidence": getattr(obj, "ai_category_confidence", None),
+                    "ai_category_terms": getattr(obj, "ai_category_terms", []) or [],
+                    "ai_review_status": getattr(obj, "ai_review_status", None),
+                    "ai_review_note": getattr(obj, "ai_review_note", None),
+                    "ai_reviewed_by": getattr(obj, "ai_reviewed_by", None),
+                    "ai_reviewed_at": getattr(obj, "ai_reviewed_at", None),
+                    "category_correction": getattr(obj, "category_correction", None),
                     "location_text_raw": obj.location_text_raw,
                     "location_confidence": obj.location_confidence,
                     "latitude": obj.latitude,
@@ -257,6 +325,7 @@ class ComplaintOut(BaseModel):
 
 class ComplaintSubmitResponse(BaseModel):
     complaint: ComplaintOut
+    predicted_category: Optional[str] = None
     civic_issue_code: str
     civic_issue_id: int
     priority_score: int
@@ -294,6 +363,33 @@ class SLAOut(BaseModel):
     due_at: datetime
     resolved_at: Optional[datetime]
     state: str
+    deadline_updated_at: Optional[datetime] = None
+    deadline_update_reason: Optional[str] = None
+    escalation_level: int = 0
+    escalated_at: Optional[datetime] = None
+    escalation_reason: Optional[str] = None
+
+
+class NotificationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    civic_issue_id: Optional[int] = None
+    kind: str
+    title: str
+    message: str
+    is_read: bool
+    created_at: datetime
+
+
+class ActivityRecordOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    action: str
+    previous_value: Optional[str] = None
+    new_value: Optional[str] = None
+    actor: str
+    reason: Optional[str] = None
+    created_at: datetime
 
 
 class CivicIssueOut(BaseModel):
@@ -315,6 +411,7 @@ class CivicIssueOut(BaseModel):
     assignment_source: Optional[str] = None
     assignment_note: Optional[str] = None
     complaint_count: int
+    community_support_count: int = 0
     created_at: datetime
     updated_at: datetime
     resolved_at: Optional[datetime]
@@ -323,6 +420,10 @@ class CivicIssueOut(BaseModel):
     completion_evidence: List[CompletionEvidenceOut] = []
     status_history: List[StatusHistoryOut] = []
     sla_record: Optional[SLAOut] = None
+    escalation_level: int = 0
+    escalated_at: Optional[datetime] = None
+    escalation_reason: Optional[str] = None
+    activity_records: List[ActivityRecordOut] = []
 
 
 class CivicIssueSummary(BaseModel):
@@ -342,6 +443,7 @@ class CivicIssueSummary(BaseModel):
     assignment_source: Optional[str] = None
     assignment_note: Optional[str] = None
     complaint_count: int
+    community_support_count: int = 0
     created_at: datetime
     sla_record: Optional[SLAOut] = None
 
@@ -350,6 +452,36 @@ class StatusUpdate(BaseModel):
     status: str
     changed_by: Optional[str] = "Admin"
     note: Optional[str] = None
+
+
+class DeadlineUpdate(BaseModel):
+    due_at: datetime
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 5:
+            raise ValueError("Provide a reason of at least 5 characters.")
+        return value
+
+
+class CitizenResolutionDecision(BaseModel):
+    reason: Optional[str] = None
+
+
+class ReopenIssueRequest(BaseModel):
+    reason: str
+    assigned_to: Optional[str] = None
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 5:
+            raise ValueError("Provide a reason of at least 5 characters.")
+        return value
 
 
 class AssignmentUpdate(BaseModel):
@@ -373,6 +505,7 @@ class DashboardMetrics(BaseModel):
     avg_resolution_hours: Optional[float]
     by_category: dict
     by_status: dict
+    by_department: dict = {}
 
 
 class MapPoint(BaseModel):
