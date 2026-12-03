@@ -1,0 +1,56 @@
+# =========================================================
+# CIVICFIX GITIGNORE
+# =========================================================
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Local database
+civicfix.db
+civicfix.db-journal
+
+# Runtime uploads
+backend/uploads/*
+uploads/*
+!/uploads/.gitkeep
+
+# Node / frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# TypeScript build cache
+frontend/tsconfig.tsbuildinfo
+
+# Temporary files
+temp.txt
+
+# Large / raw NYC 311 data
+dataset/311-service-requests-from-2010-to-present.csv
+dataset/311-web-content-services.csv
+
+# Dataset reference files
+dataset/311_SR_Data_Dictionary_2018.xlsx
+dataset/*metadata*.json
+dataset/socrata_metadata_*.json
+
+# Keep CivicFix derived/demo datasets
+!dataset/civicfix_nyc311_sample.csv
+!dataset/civicfix_nyc311_mapped.csv
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Demo credentials (keep out of GitHub)
+CIVICFIX_LOGIN_CREDENTIALS.txt
