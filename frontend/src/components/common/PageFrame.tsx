@@ -72,14 +72,24 @@ export default function PageFrame({
   const location = useLocation();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [notificationOpen, setNotificationOpen] = useState(false);
+  const [notificationError, setNotificationError] = useState("");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     if (!user) return;
     let active = true;
     const load = () => {
       api.getNotifications()
-        .then((items) => active && setNotifications(items))
-        .catch(() => undefined);
+        .then((items) => {
+          if (!active) return;
+          setNotifications(items);
+          setNotificationError("");
+        })
+        .catch((reason) => {
+          if (active) {
+            setNotificationError(reason instanceof Error ? reason.message : "Unable to load notifications.");
+          }
+        });
     };
     load();
     const timer = window.setInterval(load, 30000);
@@ -92,10 +102,11 @@ export default function PageFrame({
   const citizen = user?.role === "citizen";
   const is = (path: string) =>
     location.pathname === path ||
-    location.pathname.startsWith(`${path}/`);
+    (path !== "/" && location.pathname.startsWith(`${path}/`));
 
   const citizenPath = citizen ? "/report" : "/login";
   const complaintsPath = citizen ? "/complaints" : "/login";
+  const trackPath = citizen ? "/track" : "/login";
 
   return (
     <div className="citizen-app min-h-screen">
@@ -134,23 +145,47 @@ export default function PageFrame({
             </div>
           </Link>
 
-          <nav className="citizen-nav hidden lg:flex">
+          <button
+            type="button"
+            className="mobile-menu-toggle"
+            aria-expanded={mobileMenuOpen}
+            aria-controls="primary-navigation"
+            onClick={() => setMobileMenuOpen((open) => !open)}
+          >
+            {mobileMenuOpen ? "Close" : "Menu"}
+          </button>
+
+          <nav
+            id="primary-navigation"
+            className={`citizen-nav ${mobileMenuOpen ? "mobile-open" : ""}`}
+          >
             {navItems ? (
-              navItems.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  className={item.active ? "active" : ""}
-                  onClick={item.onClick}
-                >
-                  {item.label}
-                </button>
-              ))
+              <>
+                {navItems.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className={item.active ? "active" : ""}
+                    onClick={() => {
+                      item.onClick();
+                      setMobileMenuOpen(false);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+                <a href="/#how-it-works" onClick={(event) => {
+                  event.preventDefault();
+                  navigate("/#how-it-works");
+                  setMobileMenuOpen(false);
+                }}>{t("nav.help")}</a>
+              </>
             ) : (
               <>
                 <Link
                   className={is("/") ? "active" : ""}
                   to="/"
+                  onClick={() => setMobileMenuOpen(false)}
                 >
                   <Icon name="home" />
                   {t("nav.home")}
@@ -159,6 +194,7 @@ export default function PageFrame({
                 <Link
                   className={is("/report") ? "active" : ""}
                   to={citizenPath}
+                  onClick={() => setMobileMenuOpen(false)}
                 >
                   <Icon name="report" />
                   {t("nav.report")}
@@ -167,6 +203,7 @@ export default function PageFrame({
                 <Link
                   className={is("/complaints") ? "active" : ""}
                   to={complaintsPath}
+                  onClick={() => setMobileMenuOpen(false)}
                 >
                   <Icon name="list" />
                   {t("nav.complaints")}
@@ -175,10 +212,20 @@ export default function PageFrame({
                 <Link
                   className={is("/track") ? "active" : ""}
                   to={citizen ? "/track" : "/login"}
+                  onClick={() => setMobileMenuOpen(false)}
                 >
                   <Icon name="list" />
                   {t("nav.track")}
                 </Link>
+                <a href="/#how-it-works" onClick={(event) => {
+                  if (location.pathname === "/") {
+                    setMobileMenuOpen(false);
+                    return;
+                  }
+                  event.preventDefault();
+                  navigate("/#how-it-works");
+                  setMobileMenuOpen(false);
+                }}>{t("nav.help")}</a>
               </>
             )}
           </nav>
@@ -211,23 +258,36 @@ export default function PageFrame({
                           <button
                             type="button"
                             className="text-xs font-semibold text-indigo-600"
-                            onClick={() => void api.markAllNotificationsRead().then(() => {
-                              setNotifications((items) => items.map((item) => ({ ...item, is_read: true })));
-                            })}
+                            onClick={async () => {
+                              setNotificationError("");
+                              try {
+                                await api.markAllNotificationsRead();
+                                setNotifications((items) => items.map((item) => ({ ...item, is_read: true })));
+                              } catch (reason) {
+                                setNotificationError(reason instanceof Error ? reason.message : "Unable to update notifications.");
+                              }
+                            }}
                           >
                             Mark all read
                           </button>
                         )}
                       </div>
+                      {notificationError && <p className="mt-2 text-xs font-medium text-red-700" role="alert">{notificationError}</p>}
                       <div className="mt-2 max-h-72 space-y-2 overflow-y-auto">
                         {notifications.length ? notifications.map((item) => (
                           <button
                             key={item.id}
                             type="button"
                             className={`w-full rounded-xl border p-3 text-left ${item.is_read ? "border-slate-100 bg-white" : "border-indigo-100 bg-indigo-50/50"}`}
-                            onClick={() => void api.markNotificationRead(item.id).then((updated) => {
-                              setNotifications((items) => items.map((entry) => entry.id === updated.id ? updated : entry));
-                            })}
+                            onClick={async () => {
+                              setNotificationError("");
+                              try {
+                                const updated = await api.markNotificationRead(item.id);
+                                setNotifications((items) => items.map((entry) => entry.id === updated.id ? updated : entry));
+                              } catch (reason) {
+                                setNotificationError(reason instanceof Error ? reason.message : "Unable to update notification.");
+                              }
+                            }}
                           >
                             <div className="text-xs font-bold text-slate-700">{item.title}</div>
                             <div className="mt-1 text-xs text-slate-500">{item.message}</div>
@@ -313,7 +373,7 @@ export default function PageFrame({
             <Link to={complaintsPath}>
               {t("nav.complaints")}
             </Link>
-            <Link to={citizenPath}>
+            <Link to={trackPath}>
               {t("nav.track")}
             </Link>
           </div>

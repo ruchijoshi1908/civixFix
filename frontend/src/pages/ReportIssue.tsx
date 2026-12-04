@@ -76,20 +76,24 @@ function Step({
   number,
   title,
   active,
+  targetId,
 }: {
   number: string;
   title: string;
   active: boolean;
+  targetId: string;
 }) {
   return (
-    <div
+    <button
+      type="button"
       className={`report-step ${
         active ? "active" : ""
       }`}
+      onClick={() => document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "start" })}
     >
       <span>{number}</span>
       <strong>{title}</strong>
-    </div>
+    </button>
   );
 }
 
@@ -379,7 +383,7 @@ function Result({
 }
 
 export default function ReportIssue() {
-  const { user } = useAuth();
+  const { user, demo } = useAuth();
   const {
     t,
     language,
@@ -395,14 +399,14 @@ export default function ReportIssue() {
     useState<number | undefined>();
   const [longitude, setLongitude] =
     useState<number | undefined>();
+  const [manualLocation, setManualLocation] = useState("");
   const [locationAccuracy, setLocationAccuracy] =
     useState<number | null>(null);
   const [photoLatitude, setPhotoLatitude] =
     useState<number | undefined>();
   const [photoLongitude, setPhotoLongitude] =
     useState<number | undefined>();
-  // CivicFix accepts evidence captured from the live camera only.
-  const photoCaptureMode = "live_camera" as const;
+  const [photoCaptureMode, setPhotoCaptureMode] = useState<"live_camera" | "demo_sample" | "upload" | "none">("none");
   const [photoLocationAccuracy, setPhotoLocationAccuracy] =
     useState<number | null>(null);
 
@@ -456,8 +460,8 @@ export default function ReportIssue() {
     useState<MediaStream | null>(null);
 
   const locationCaptured =
-    latitude !== undefined &&
-    longitude !== undefined;
+    (latitude !== undefined && longitude !== undefined) ||
+    manualLocation.trim().length >= 2;
 
   const suggestCategory = async () => {
     if (text.trim().length < 8) {
@@ -531,6 +535,7 @@ export default function ReportIssue() {
         setLongitude(
           position.coords.longitude,
         );
+        setManualLocation("");
         setLocationAccuracy(
           position.coords.accuracy,
         );
@@ -689,9 +694,50 @@ export default function ReportIssue() {
 
     setImage(file);
     setPreview(URL.createObjectURL(file));
+    setPhotoCaptureMode("live_camera");
     setPhotoLatitude(capturedLatitude);
     setPhotoLongitude(capturedLongitude);
     setPhotoLocationAccuracy(capturedAccuracy ?? null);
+  };
+
+  const handleDemoImage = (file?: File) => {
+    setError("");
+    if (!file) return;
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      setError(t("report.invalidImageType"));
+      return;
+    }
+    if (file.size > MAX_IMAGE_SIZE) {
+      setError(t("report.invalidImageSize"));
+      return;
+    }
+    if (preview) URL.revokeObjectURL(preview);
+    setImage(file);
+    setPreview(URL.createObjectURL(file));
+    setPhotoCaptureMode("demo_sample");
+    setPhotoLatitude(undefined);
+    setPhotoLongitude(undefined);
+    setPhotoLocationAccuracy(null);
+  };
+
+  const handleGalleryImage = (file?: File) => {
+    setError("");
+    if (!file) return;
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      setError(t("report.invalidImageType"));
+      return;
+    }
+    if (file.size > MAX_IMAGE_SIZE) {
+      setError(t("report.invalidImageSize"));
+      return;
+    }
+    if (preview) URL.revokeObjectURL(preview);
+    setImage(file);
+    setPreview(URL.createObjectURL(file));
+    setPhotoCaptureMode("upload");
+    setPhotoLatitude(undefined);
+    setPhotoLongitude(undefined);
+    setPhotoLocationAccuracy(null);
   };
 
   const stopCamera = () => {
@@ -765,6 +811,7 @@ export default function ReportIssue() {
     stopCamera();
     setPreview("");
     setImage(null);
+    setPhotoCaptureMode("none");
     setPhotoLatitude(undefined);
     setPhotoLongitude(undefined);
     setPhotoLocationAccuracy(null);
@@ -794,21 +841,15 @@ export default function ReportIssue() {
       return;
     }
 
-    if (!image) {
-      setError(
-        t("report.photoRequired"),
-      );
-      return;
-    }
-
-    if (
-      photoCaptureMode !== "live_camera" ||
-      photoLatitude === undefined ||
-      photoLongitude === undefined
-    ) {
+    if (image && photoCaptureMode === "live_camera" &&
+        (photoLatitude === undefined || photoLongitude === undefined)) {
       setError(
         "Please capture a live photo with location before submitting your complaint.",
       );
+      return;
+    }
+    if (image && photoCaptureMode === "demo_sample" && !demo) {
+      setError("Sample image uploads are only available inside the isolated guest demo.");
       return;
     }
 
@@ -827,7 +868,9 @@ export default function ReportIssue() {
     if (
       photoCaptureMode === "live_camera" &&
       photoLatitude !== undefined &&
-      photoLongitude !== undefined
+      photoLongitude !== undefined &&
+      latitude !== undefined &&
+      longitude !== undefined
     ) {
       const photoDistance = distanceBetweenMeters(
         photoLatitude,
@@ -855,9 +898,10 @@ export default function ReportIssue() {
             user?.phone ?? undefined,
           latitude,
           longitude,
+          location_text: manualLocation.trim() || undefined,
           photo_latitude: photoLatitude,
           photo_longitude: photoLongitude,
-          photo_capture_mode: photoCaptureMode,
+          photo_capture_mode: image ? photoCaptureMode : "none",
           image,
         });
 
@@ -895,6 +939,7 @@ export default function ReportIssue() {
     setProbableDuplicate(false);
     setLatitude(undefined);
     setLongitude(undefined);
+    setManualLocation("");
     setLocationAccuracy(null);
   };
 
@@ -932,20 +977,27 @@ export default function ReportIssue() {
             <div className="report-steps">
               <Step
                 number="1"
-                title={t(
-                  "report.describe",
-                )}
+                title="Describe issue"
                 active={text.length > 0}
+                targetId="step-describe"
               />
               <Step
                 number="2"
-                title={t("report.photo")}
+                title="Add photograph"
                 active={Boolean(image)}
+                targetId="step-photo"
               />
               <Step
                 number="3"
-                title={t("report.location")}
+                title="Choose location"
                 active={locationCaptured}
+                targetId="step-location"
+              />
+              <Step
+                number="4"
+                title="Review and submit"
+                active={text.trim().length >= 8 && locationCaptured}
+                targetId="step-review"
               />
             </div>
           </div>
@@ -961,6 +1013,7 @@ export default function ReportIssue() {
             className="report-layout"
           >
             <div className="citizen-paper-card report-form-card">
+              <div id="step-describe" className="report-stage-anchor">
               <div className="field-block">
                 <label className="field-title">
                   {t("report.problem")}
@@ -1099,10 +1152,11 @@ export default function ReportIssue() {
                   </div>
                 )}
               </div>
+              </div>
 
               <div className="form-divider" />
 
-              <div className="field-block">
+              <div id="step-photo" className="field-block report-stage-anchor">
                 <div className="field-title">
                   {t("report.photo")}
                 </div>
@@ -1122,6 +1176,19 @@ export default function ReportIssue() {
                   >
                     {t("report.livePhoto")}
                   </button>
+                  <input
+                    id="issue-photo-upload"
+                    className="visually-hidden-file-input"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(event) => {
+                      handleGalleryImage(event.target.files?.[0]);
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                  <label className="photo-button gallery-photo-button" htmlFor="issue-photo-upload">
+                    Choose photo
+                  </label>
 
                   {image && (
                     <button
@@ -1135,8 +1202,21 @@ export default function ReportIssue() {
                 </div>
 
                 <div className="mt-2 text-xs text-slate-500">
-                  Live camera capture only. Photos must be captured with the device camera.
+                  {demo
+                    ? "Photos are optional. Live camera photos and gallery uploads are supported; demo sample images are fictional and are not represented as live evidence."
+                    : "A photo is optional. You can take one now or choose an existing photo from your device."}
                 </div>
+                {demo && (
+                  <label className="demo-sample-upload mt-3">
+                    <span>Or choose a sample issue photograph (demo only)</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(event) => handleDemoImage(event.target.files?.[0])}
+                    />
+                    <small>Demo uploads are clearly marked and saved only in the guest demo data store.</small>
+                  </label>
+                )}
 
                 {cameraOpen && (
                   <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-950 p-2">
@@ -1184,15 +1264,13 @@ export default function ReportIssue() {
 
               <div className="form-divider" />
 
-              <div className="field-block">
+              <div id="step-location" className="field-block report-stage-anchor">
                 <div className="field-title">
                   {t("report.location")}
                 </div>
 
                 <p className="field-help">
-                  {t(
-                    "report.locationHelp",
-                  )}
+                  Share your current location or enter a nearby place name.
                 </p>
 
                 <button
@@ -1218,6 +1296,27 @@ export default function ReportIssue() {
                       )}
                 </button>
 
+                <label className="field-title manual-location-label" htmlFor="manual-location">
+                  Or enter a place name
+                </label>
+                <input
+                  id="manual-location"
+                  className="input-ui"
+                  type="text"
+                  value={manualLocation}
+                  maxLength={250}
+                  onChange={(event) => {
+                    setManualLocation(event.target.value);
+                    setLatitude(undefined);
+                    setLongitude(undefined);
+                    setLocationAccuracy(null);
+                    setDuplicateSuggestions([]);
+                    setProbableDuplicate(false);
+                  }}
+                  placeholder="Street, landmark, neighborhood, or nearby address"
+                  autoComplete="street-address"
+                />
+
                 {locationCaptured && (
                   <div className="location-readout">
                     <strong>
@@ -1226,10 +1325,11 @@ export default function ReportIssue() {
                       )}
                     </strong>
                     <span>
-                      {latitude?.toFixed(5)}, {" "}
-                      {longitude?.toFixed(5)}
+                      {latitude !== undefined && longitude !== undefined
+                        ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
+                        : manualLocation.trim()}
                     </span>
-                    {locationAccuracy !== null && (
+                    {locationAccuracy !== null && latitude !== undefined && (
                       <span>
                         ±{Math.round(locationAccuracy)}m
                       </span>
@@ -1240,7 +1340,7 @@ export default function ReportIssue() {
 
               <div className="form-divider" />
 
-              <div className="submit-area">
+              <div id="step-review" className="submit-area report-stage-anchor">
                 <div>
                   <strong>
                     {t("report.before")}
@@ -1255,7 +1355,6 @@ export default function ReportIssue() {
                   disabled={
                     busy ||
                     text.trim().length < 8 ||
-                    !image ||
                     !locationCaptured
                   }
                   className="citizen-primary-btn submit-button"

@@ -12,6 +12,9 @@ from sqlalchemy.orm import Session
 
 from .. import models, schemas
 from ..config import (
+    DATABASE_URL,
+    DEMO_DATABASE_URL,
+    DEMO_MODE,
     OTP_COOLDOWN_SECONDS,
     OTP_DEMO_MODE,
     OTP_EXPIRY_MINUTES,
@@ -182,10 +185,12 @@ def register(payload: schemas.RegisterRequest, db: Session = Depends(get_db)):
     db.add(user)
     db.commit()
     db.refresh(user)
+    guest_demo = db.info.get("scope") == "guest_demo"
     return schemas.AuthResponse(
-        access_token=create_access_token(user),
+        access_token=create_access_token(user, guest_demo=guest_demo),
         token_type="bearer",
         user=schemas.UserOut.model_validate(user),
+        demo_mode=guest_demo,
     )
 
 
@@ -193,20 +198,21 @@ def register(payload: schemas.RegisterRequest, db: Session = Depends(get_db)):
 def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
     email = payload.email.strip().lower()
     user = db.query(models.User).filter(models.User.email == email).first()
-    if user and user.role == models.Role.CITIZEN.value:
-        raise HTTPException(
-            403,
-            "Citizens use mobile OTP login. No password is required.",
-        )
-    if not user or not verify_password(payload.password, user.password_hash):
+    if (
+        not user
+        or not user.is_active
+        or not verify_password(payload.password, user.password_hash)
+    ):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "Invalid email or password",
         )
+    guest_demo = db.info.get("scope") == "guest_demo"
     return schemas.AuthResponse(
-        access_token=create_access_token(user),
+        access_token=create_access_token(user, guest_demo=guest_demo),
         token_type="bearer",
         user=schemas.UserOut.model_validate(user),
+        demo_mode=guest_demo,
     )
 
 
@@ -295,7 +301,11 @@ def request_citizen_otp(
             user.otp_hash = None
             message = "OTP sent to your mobile number."
             delivery_mode = "twilio"
-        elif OTP_DEMO_MODE:
+        elif (
+            OTP_DEMO_MODE
+            and DEMO_MODE
+            and DATABASE_URL == DEMO_DATABASE_URL
+        ):
             otp = f"{secrets.randbelow(900000) + 100000:06d}"
             user.otp_provider = "demo"
             user.otp_hash = hash_otp(phone, otp)
@@ -355,6 +365,8 @@ def verify_citizen_otp(
 
     if not user or not user.otp_requested_at:
         raise HTTPException(400, "Request a new OTP first.")
+    if not user.is_active:
+        raise HTTPException(403, "This account is inactive. Contact CivicFix support.")
 
     now = now_utc()
     expires = aware(user.otp_expires_at)

@@ -222,31 +222,34 @@ def run_triage(
     location_matched = False
 
     if complaint.latitude is None or complaint.longitude is None:
-        location = extract_location(complaint.raw_text)
-
-        if location.matched:
-            location_matched = True
-            complaint.location_text_raw = location.place_name
-            complaint.location_confidence = location.confidence
-            complaint.latitude = location.latitude
-            complaint.longitude = location.longitude
-
-            gazetteer_location = (
-                db.query(models.Location)
-                .filter(models.Location.name == location.place_name)
-                .first()
-            )
-            complaint.location_id = (
-                gazetteer_location.id
-                if gazetteer_location
-                else None
-            )
-
-        elif location.raw_phrase:
-            complaint.location_text_raw = (
-                f"{location.raw_phrase} (unresolved)"
-            )
+        if complaint.location_text_raw:
             complaint.location_confidence = 0.0
+        else:
+            location = extract_location(complaint.raw_text)
+
+            if location.matched:
+                location_matched = True
+                complaint.location_text_raw = location.place_name
+                complaint.location_confidence = location.confidence
+                complaint.latitude = location.latitude
+                complaint.longitude = location.longitude
+
+                gazetteer_location = (
+                    db.query(models.Location)
+                    .filter(models.Location.name == location.place_name)
+                    .first()
+                )
+                complaint.location_id = (
+                    gazetteer_location.id
+                    if gazetteer_location
+                    else None
+                )
+
+            elif location.raw_phrase:
+                complaint.location_text_raw = (
+                    f"{location.raw_phrase} (unresolved)"
+                )
+                complaint.location_confidence = 0.0
     else:
         complaint.location_text_raw = "Shared device location"
         complaint.location_confidence = 1.0

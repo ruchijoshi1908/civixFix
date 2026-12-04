@@ -22,8 +22,8 @@ function availabilityClass(status: string) {
 
 function statusClass(status: string) {
   if (status === "resolved") return "bg-emerald-50 text-emerald-700 border-emerald-100";
-  if (status === "in_progress") return "bg-blue-50 text-blue-700 border-blue-100";
-  if (status === "assigned") return "bg-violet-50 text-violet-700 border-violet-100";
+  if (status === "in_progress") return "bg-emerald-50 text-emerald-800 border-emerald-200";
+  if (status === "assigned") return "bg-teal-50 text-teal-800 border-teal-200";
   if (status === "rejected") return "bg-red-50 text-red-700 border-red-100";
   return "bg-amber-50 text-amber-700 border-amber-100";
 }
@@ -85,6 +85,8 @@ export default function AdminConsole() {
   const [department, setDepartment] = useState("all");
   const [sort, setSort] = useState<"attention" | "priority" | "newest">("attention");
   const [view, setView] = useState<"overview" | "cases" | "workers">("overview");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [mapExpanded, setMapExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -113,7 +115,7 @@ export default function AdminConsole() {
         api.getMapPoints(),
         api.listCivicIssues({
           q: query || undefined,
-          status: status !== "all" ? status : undefined,
+          status: status !== "all" && status !== "pending" ? status : undefined,
           priority_band: priority !== "all" ? priority : undefined,
           category: category !== "all" ? category : undefined,
           department: department !== "all" ? department : undefined,
@@ -123,7 +125,9 @@ export default function AdminConsole() {
       ]);
       setMetrics(m);
       setPoints(p);
-      setIssues(i);
+      setIssues(status === "pending"
+        ? i.filter((issue) => !["resolved", "rejected", "merged"].includes(issue.status))
+        : i);
       setWorkers(w);
       setHotspots(h.hotspots);
     } catch (err) {
@@ -204,6 +208,20 @@ export default function AdminConsole() {
   }, [detail]);
 
   const escalation = ordered.filter((issue) => issue.priority_band === "CRITICAL" || issue.sla_record?.state === "breached" || issue.sla_record?.state === "at_risk").slice(0, 6);
+  const pendingIssueCount = metrics
+    ? Object.entries(metrics.by_status)
+      .filter(([issueStatus]) => !["resolved", "rejected", "merged"].includes(issueStatus))
+      .reduce((sum, [, count]) => sum + count, 0)
+    : null;
+
+  const showMetricFilter = (nextStatus: string, nextPriority = "all") => {
+    setView("cases");
+    setQuery("");
+    setStatus(nextStatus);
+    setPriority(nextPriority);
+    setCategory("all");
+    setDepartment("all");
+  };
 
   const exportCsv = () => {
     const header = ["Issue ID", "Category", "Department", "Assigned worker", "Priority", "Score", "Status", "Reports", "SLA", "Created"];
@@ -292,20 +310,6 @@ export default function AdminConsole() {
     }
   };
 
-  const resetDemo = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const result = await api.resetDemo();
-      await load();
-      setError(result.message);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Demo reset is unavailable");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const saveAssignment = async () => {
     if (!detail || !officer) return;
     setBusy(true);
@@ -362,7 +366,7 @@ export default function AdminConsole() {
         <Link to="/" className="flex items-center gap-3 px-2 py-3"><div className="brand-mark !shadow-none">CF</div><div><div className="font-display font-extrabold text-white">CivicFix</div><div className="text-[10px] text-slate-400">Municipal command center</div></div></Link>
         <div className="text-[10px] uppercase tracking-[.16em] text-slate-500 px-3 mt-7 mb-2">Workspace</div>
         <nav className="space-y-1">
-          {([["overview", "Operations overview"], ["cases", "Case intelligence"], ["workers", "Worker network"]] as const).map(([value, label]) => <button key={value} onClick={() => setView(value)} className={`admin-nav w-full text-left px-3 py-2.5 text-sm ${view === value ? "active" : ""}`}>{label}</button>)}
+          {([["overview", "Operations overview"], ["cases", "AI insights"], ["workers", "Worker capacity"]] as const).map(([value, label]) => <button key={value} onClick={() => setView(value)} className={`admin-nav w-full text-left px-3 py-2.5 text-sm ${view === value ? "active" : ""}`}>{label}</button>)}
         </nav>
         <div className="mt-auto rounded-2xl bg-white/5 border border-white/10 p-4"><div className="text-[10px] uppercase tracking-widest text-slate-500">Signed in</div><div className="mt-2 text-sm font-semibold text-white truncate">{user?.name}</div><div className="text-xs text-slate-400 mt-1 truncate">{user?.email}</div></div>
       </aside>
@@ -370,8 +374,34 @@ export default function AdminConsole() {
       <main className="flex-1 min-w-0">
         <div className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
           <div className="max-w-[1550px] mx-auto px-5 md:px-8 py-4">
-            <div className="flex flex-wrap gap-3 items-center"><div className="md:hidden font-display font-extrabold text-lg">CivicFix</div><div className="relative flex-1 min-w-[250px]"><input className="input-ui !rounded-xl" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search issue ID, complaint, citizen, phone or location…" /></div><button onClick={() => void runEscalations()} disabled={busy} className="btn-secondary !py-2.5">Run escalations</button><button onClick={() => void resetDemo()} disabled={busy} className="btn-secondary !py-2.5">Reset demo</button><button onClick={exportCsv} className="btn-secondary !py-2.5">Export CSV</button><Link to="/" className="text-sm font-semibold text-slate-500 hover:text-slate-800">Exit</Link></div>
-            <div className="flex flex-wrap gap-2 mt-3"><select value={status} onChange={(event) => setStatus(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All statuses</option><option value="open">Open / queue</option><option value="assigned">Assigned</option><option value="in_progress">In progress</option><option value="awaiting_verification">Awaiting verification</option><option value="disputed">Disputed</option><option value="reopened">Reopened</option><option value="resolved">Resolved</option><option value="rejected">Rejected</option></select><select value={priority} onChange={(event) => setPriority(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All priority</option><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select><select value={category} onChange={(event) => setCategory(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All categories</option>{Object.entries(CATEGORY_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select><select value={department} onChange={(event) => setDepartment(event.target.value)} className="input-ui !w-auto !py-2 text-sm"><option value="all">All service units</option>{DEPARTMENT_NAMES.map((name) => <option key={name} value={name}>{name}</option>)}</select><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)} className="input-ui !w-auto !py-2 text-sm"><option value="attention">Attention first</option><option value="priority">Priority first</option><option value="newest">Newest first</option></select></div>
+            <div className="flex flex-wrap gap-3 items-center"><div className="md:hidden font-display font-extrabold text-lg">CivicFix</div><div className="relative flex-1 min-w-[250px]"><input className="input-ui !rounded-xl" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search issue ID, complaint, citizen, phone or location…" /></div><button onClick={() => void runEscalations()} disabled={busy} className="btn-secondary !py-2.5">Run escalations</button><button onClick={exportCsv} className="btn-secondary !py-2.5">Export CSV</button><Link to="/" className="text-sm font-semibold text-slate-500 hover:text-slate-800">Exit</Link></div>
+            <nav className="admin-mobile-nav md:hidden" aria-label="Authority dashboard">
+              {([["overview", "Overview"], ["cases", "Reported issues"], ["workers", "Worker capacity"]] as const).map(([value, label]) => (
+                <button key={value} type="button" className={view === value ? "active" : ""} onClick={() => setView(value)}>{label}</button>
+              ))}
+            </nav>
+            <div className={`admin-filter-bar ${filtersOpen ? "open" : ""}`}>
+              <button type="button" className="admin-filter-toggle md:hidden" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)}>
+                {filtersOpen ? "Hide filters" : "Filters"}
+              </button>
+              <div className="admin-filter-controls">
+                <select value={status} onChange={(event) => setStatus(event.target.value)} className="input-ui !w-auto !py-2 text-sm">
+                  <option value="all">All statuses</option><option value="pending">Pending reports</option><option value="open">New</option><option value="assigned">Assigned</option><option value="in_progress">Work in progress</option><option value="awaiting_verification">Awaiting verification</option><option value="disputed">Under review</option><option value="reopened">Reopened</option><option value="resolved">Resolved</option><option value="rejected">Closed</option>
+                </select>
+                <select value={priority} onChange={(event) => setPriority(event.target.value)} className="input-ui !w-auto !py-2 text-sm">
+                  <option value="all">All priority</option><option value="CRITICAL">Urgent</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option>
+                </select>
+                <select value={category} onChange={(event) => setCategory(event.target.value)} className="input-ui !w-auto !py-2 text-sm">
+                  <option value="all">All categories</option>{Object.entries(CATEGORY_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+                <select value={department} onChange={(event) => setDepartment(event.target.value)} className="input-ui !w-auto !py-2 text-sm">
+                  <option value="all">All service units</option>{DEPARTMENT_NAMES.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+                <select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)} className="input-ui !w-auto !py-2 text-sm">
+                  <option value="attention">Attention first</option><option value="priority">Priority first</option><option value="newest">Newest first</option>
+                </select>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -379,12 +409,19 @@ export default function AdminConsole() {
           {error && <div className="citizen-alert mb-5">{error}</div>}
 
           {view === "overview" && <>
-            <section className="grid md:grid-cols-2 xl:grid-cols-5 gap-3">
-              <div className="card p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">Citizen reports</div><div className="font-display text-3xl font-extrabold mt-1">{metrics?.total_complaints ?? "—"}</div></div>
-              <div className="card p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">Civic issues</div><div className="font-display text-3xl font-extrabold mt-1">{metrics?.total_civic_issues ?? "—"}</div></div>
-              <div className="card p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">Critical</div><div className="font-display text-3xl font-extrabold text-red-700 mt-1">{metrics?.critical_issues ?? "—"}</div></div>
-              <div className="card p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">Resolved</div><div className="font-display text-3xl font-extrabold text-emerald-700 mt-1">{metrics?.resolved_issues ?? "—"}</div></div>
-              <div className="card p-4"><div className="text-[10px] uppercase tracking-widest text-slate-400">SLA compliance</div><div className="font-display text-3xl font-extrabold mt-1">{metrics ? `${metrics.sla_compliance_pct}%` : "—"}</div></div>
+            <section className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
+              <button type="button" className="admin-metric-card" onClick={() => showMetricFilter("all")}>
+                <span>Total reports</span><strong>{metrics?.total_complaints ?? "—"}</strong><small>Open all reported issues</small>
+              </button>
+              <button type="button" className="admin-metric-card" onClick={() => showMetricFilter("pending")}>
+                <span>Pending reports</span><strong>{pendingIssueCount ?? "—"}</strong><small>Not yet resolved or closed</small>
+              </button>
+              <button type="button" className="admin-metric-card urgent" onClick={() => showMetricFilter("all", "CRITICAL")}>
+                <span>Urgent reports</span><strong>{metrics?.critical_issues ?? "—"}</strong><small>Critical priority issues</small>
+              </button>
+              <button type="button" className="admin-metric-card resolved" onClick={() => showMetricFilter("resolved")}>
+                <span>Resolved reports</span><strong>{metrics?.resolved_issues ?? "—"}</strong><small>View completed work</small>
+              </button>
             </section>
 
             <section className="mt-6 grid lg:grid-cols-[1.1fr_.9fr] gap-5">
@@ -411,28 +448,60 @@ export default function AdminConsole() {
                   {Object.entries(metrics?.by_department ?? {}).sort((a, b) => b[1] - a[1]).map(([department, count]) => (
                     <div key={department}>
                       <div className="flex items-center justify-between gap-3 text-sm"><span className="text-slate-600">{department}</span><strong>{count}</strong></div>
-                      <div className="mt-1 h-2 rounded-full bg-slate-100"><div className="h-2 rounded-full bg-indigo-500" style={{ width: `${metrics?.total_civic_issues ? Math.max(4, (count / metrics.total_civic_issues) * 100) : 0}%` }} /></div>
+                      <div className="mt-1 h-2 rounded-full bg-slate-100"><div className="h-2 rounded-full bg-emerald-600" style={{ width: `${metrics?.total_civic_issues ? Math.max(4, (count / metrics.total_civic_issues) * 100) : 0}%` }} /></div>
                     </div>
                   ))}
-                  {!metrics?.by_department && <div className="text-sm text-slate-400">No department distribution available.</div>}
+                  {!Object.keys(metrics?.by_department ?? {}).length && <div className="text-sm text-slate-400">No department distribution available.</div>}
                 </div>
-              </div>
-            </section>
-
-            <section className="mt-6">
-              <div className="flex flex-wrap items-end justify-between gap-3"><div><div className="text-[11px] uppercase tracking-[.2em] text-indigo-600 font-bold">Live auto-routing</div><h1 className="font-display text-3xl md:text-4xl font-extrabold tracking-[-.035em] mt-1">Six service lanes, two workers each.</h1><p className="text-sm text-slate-500 mt-2">AI classifies every new complaint, then CivicFix chooses an active worker from the matching category. Full workers create a visible queue instead of cross-category assignment.</p></div><button className="btn-secondary !py-2" onClick={() => void load()}>Refresh network</button></div>
-              <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4 mt-4">
-                {workerSummary.map((summary) => <button key={summary.category} type="button" onClick={() => { setCategory(summary.category); setView("workers"); }} className="text-left card p-4 hover:border-indigo-200 hover:shadow-md transition"><div className="flex items-start justify-between gap-3"><div><div className="text-[10px] uppercase tracking-widest text-slate-400">{summary.department}</div><div className="font-display text-xl font-bold mt-1">{summary.label}</div></div><span className="tag bg-indigo-50 text-indigo-700 border border-indigo-100">{summary.members.length} workers</span></div><div className="grid grid-cols-4 gap-2 mt-4 text-center"><div className="rounded-xl bg-emerald-50 p-2"><div className="text-[10px] uppercase text-emerald-700">Free</div><div className="font-mono font-bold">{summary.available}</div></div><div className="rounded-xl bg-amber-50 p-2"><div className="text-[10px] uppercase text-amber-700">Busy</div><div className="font-mono font-bold">{summary.busy}</div></div><div className="rounded-xl bg-red-50 p-2"><div className="text-[10px] uppercase text-red-700">Full</div><div className="font-mono font-bold">{summary.atCapacity}</div></div><div className="rounded-xl bg-slate-50 p-2"><div className="text-[10px] uppercase text-slate-500">Queue</div><div className="font-mono font-bold">{summary.queue}</div></div></div><div className="text-xs text-slate-500 mt-3">{summary.active} active case{summary.active === 1 ? "" : "s"} across this lane</div></button>)}
+                <p className="mt-5 border-t border-slate-100 pt-4 text-sm text-slate-600">
+                  On-time resolution: <strong>{metrics ? `${metrics.sla_compliance_pct}%` : "—"}</strong>
+                </p>
               </div>
             </section>
 
             <section className="grid xl:grid-cols-[1.1fr_.9fr] gap-5 mt-6">
-              <div className="card overflow-hidden"><div className="p-5 border-b border-slate-200"><div className="text-[11px] uppercase tracking-widest text-slate-400">Attention queue</div><div className="font-display text-2xl font-bold mt-1">Cases needing municipal attention</div></div><div className="divide-y divide-slate-100">{escalation.length ? escalation.map((issue) => <button key={issue.id} type="button" onClick={() => void openCase(issue.id)} className="w-full text-left p-4 hover:bg-slate-50"><div className="flex items-start justify-between gap-3"><div><div className="font-mono text-xs text-slate-500">{issue.issue_code}</div><div className="font-semibold mt-1">{issue.representative_text}</div><div className="text-xs text-slate-500 mt-2">{CATEGORY_LABELS[issue.category]} · {issue.assigned_to ?? "Awaiting worker"}</div></div><span className={`tag border ${priorityClass(issue.priority_band)}`}>{issue.priority_band} · {issue.priority_score}</span></div><div className="flex items-center justify-between mt-3 text-xs"><span className="text-slate-400">{ageLabel(issue.created_at)} old · {issue.complaint_count} report{issue.complaint_count === 1 ? "" : "s"}</span><span className={`tag border ${statusClass(issue.status)}`}>{STATUS_LABELS[issue.status]}</span></div></button>) : <div className="p-6 text-sm text-slate-400">No critical or at-risk cases in the current filter.</div>}</div></div>
-              <div className="card overflow-hidden"><div className="p-5 border-b border-slate-200"><div className="text-[11px] uppercase tracking-widest text-slate-400">Operations map</div><div className="font-display text-2xl font-bold mt-1">Where reports are happening</div></div><div className="h-[480px]"><OperationsMap points={points} selectedId={detail?.id ?? null} onSelect={(id) => void openCase(id)} /></div></div>
+              <div className="card overflow-hidden">
+                <div className="p-5 border-b border-slate-200">
+                  <div className="text-[11px] uppercase tracking-widest text-slate-400">Attention queue</div>
+                  <div className="font-display text-2xl font-bold mt-1">Cases needing municipal attention</div>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {escalation.length ? escalation.map((issue) => (
+                    <button key={issue.id} type="button" onClick={() => void openCase(issue.id)} className="w-full text-left p-4 hover:bg-slate-50">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="font-mono text-xs text-slate-500">{issue.issue_code}</div>
+                          <div className="font-semibold mt-1">{issue.representative_text}</div>
+                          <div className="text-xs text-slate-500 mt-2">{CATEGORY_LABELS[issue.category]} · {issue.assigned_to ?? "Awaiting worker"}</div>
+                        </div>
+                        <span className={`tag border ${priorityClass(issue.priority_band)}`}>{issue.priority_band} · {issue.priority_score}</span>
+                      </div>
+                      <div className="flex items-center justify-between mt-3 text-xs">
+                        <span className="text-slate-400">{ageLabel(issue.created_at)} old · {issue.complaint_count} report{issue.complaint_count === 1 ? "" : "s"}</span>
+                        <span className={`tag border ${statusClass(issue.status)}`}>{STATUS_LABELS[issue.status]}</span>
+                      </div>
+                    </button>
+                  )) : <div className="p-6 text-sm text-slate-400">No critical or at-risk cases in the current filter.</div>}
+                </div>
+              </div>
+              <div className="card overflow-hidden">
+                <div className="p-5 border-b border-slate-200 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] uppercase tracking-widest text-slate-400">Operations map</div>
+                    <div className="font-display text-2xl font-bold mt-1">Where reports are happening</div>
+                  </div>
+                  <button type="button" className="btn-secondary !py-2" onClick={() => setMapExpanded((expanded) => !expanded)}>
+                    {mapExpanded ? "Collapse map" : "Expand map"}
+                  </button>
+                </div>
+                <div className={`admin-map ${mapExpanded ? "expanded" : ""}`}>
+                  <OperationsMap points={points} selectedId={detail?.id ?? null} onSelect={(id) => void openCase(id)} />
+                </div>
+              </div>
             </section>
           </>}
 
-          {view === "cases" && <section className="card overflow-hidden"><div className="p-5 border-b border-slate-200 flex flex-wrap items-end justify-between gap-3"><div><div className="text-[11px] uppercase tracking-widest text-slate-400">Case intelligence</div><h1 className="font-display text-3xl font-extrabold mt-1">Operational case queue</h1><p className="text-sm text-slate-500 mt-2">Open any case to inspect AI classification, assignment, evidence, SLA and the accountability trail.</p></div><div className="text-sm text-slate-400">{ordered.length} cases</div></div>{loading ? <div className="p-8 text-sm text-slate-400">Loading cases…</div> : ordered.length ? <div className="divide-y divide-slate-100">{ordered.map((issue) => <button key={issue.id} type="button" onClick={() => void openCase(issue.id)} className="w-full text-left p-4 hover:bg-slate-50"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><div className="font-mono text-xs font-bold text-slate-500">{issue.issue_code}</div><div className="font-semibold text-slate-800 mt-1">{issue.representative_text}</div><div className="text-xs text-slate-500 mt-2">{CATEGORY_LABELS[issue.category]} · {issue.location_text_raw ?? "Mapped location"}</div></div><div className="flex items-center gap-2"><span className={`tag border ${priorityClass(issue.priority_band)}`}>{issue.priority_band} · {issue.priority_score}</span><span className={`tag border ${statusClass(issue.status)}`}>{STATUS_LABELS[issue.status]}</span></div></div><div className="flex flex-wrap gap-4 text-xs text-slate-400 mt-3"><span>{issue.complaint_count} citizen report{issue.complaint_count === 1 ? "" : "s"}</span><span>{issue.assigned_to ? `Worker: ${issue.assigned_to}` : "Worker: category queue"}</span><span>{issue.department ?? "No service unit"}</span><span>SLA: {issue.sla_record?.state ?? "—"}</span><span>{ageLabel(issue.created_at)} old</span></div></button>)}</div> : <div className="p-8 text-sm text-slate-400">No cases match the current filters.</div>}</section>}
+          {view === "cases" && <section className="card overflow-hidden"><div className="p-5 border-b border-slate-200 flex flex-wrap items-end justify-between gap-3"><div><div className="text-[11px] uppercase tracking-widest text-slate-400">AI insights</div><h1 className="font-display text-3xl font-extrabold mt-1">Reported issues</h1><p className="text-sm text-slate-500 mt-2">Open an issue for AI classification, assignment, evidence, deadlines and its accountability history.</p></div><div className="text-sm text-slate-400">{ordered.length} issues</div></div>{loading ? <div className="p-8 text-sm text-slate-400">Loading reported issues…</div> : ordered.length ? <div className="divide-y divide-slate-100">{ordered.map((issue) => <button key={issue.id} type="button" onClick={() => void openCase(issue.id)} className="w-full text-left p-4 hover:bg-slate-50"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><div className="font-mono text-xs font-bold text-slate-500">{issue.issue_code}</div><div className="font-semibold text-slate-800 mt-1">{issue.representative_text}</div><div className="text-xs text-slate-500 mt-2">{CATEGORY_LABELS[issue.category]} · {issue.location_text_raw ?? "Mapped location"}</div></div><div className="flex items-center gap-2"><span className={`tag border ${priorityClass(issue.priority_band)}`}>{issue.priority_band} · {issue.priority_score}</span><span className={`tag border ${statusClass(issue.status)}`}>{STATUS_LABELS[issue.status]}</span></div></div><div className="flex flex-wrap gap-4 text-xs text-slate-400 mt-3"><span>{issue.complaint_count} citizen report{issue.complaint_count === 1 ? "" : "s"}</span><span>{issue.assigned_to ? `Worker: ${issue.assigned_to}` : "Worker: category queue"}</span><span>{issue.department ?? "No service unit"}</span><span>On-time resolution: {issue.sla_record?.state ?? "—"}</span><span>{ageLabel(issue.created_at)} old</span></div></button>)}</div> : <div className="p-8 text-sm text-slate-400">No issues match the current filters.</div>}</section>}
 
           {view === "workers" && <section><div className="flex flex-wrap items-end justify-between gap-3"><div><div className="text-[11px] uppercase tracking-[.2em] text-indigo-600 font-bold">Worker network</div><h1 className="font-display text-3xl md:text-4xl font-extrabold mt-1">Provisioned service workers</h1><p className="text-sm text-slate-500 mt-2">Each service category has exactly two active worker accounts. Workers only see their own assigned cases and their category's unassigned queue.</p></div></div><div className="grid md:grid-cols-2 gap-4 mt-5">{workerSummary.map((summary) => <div key={summary.category} className={`card p-5 ${category === summary.category ? "border-indigo-300 ring-2 ring-indigo-50" : ""}`}><div className="flex items-start justify-between gap-3"><div><div className="text-[10px] uppercase tracking-widest text-slate-400">{summary.department}</div><h2 className="font-display text-2xl font-bold mt-1">{summary.label}</h2></div><span className="tag bg-slate-100 text-slate-600">{summary.queue} queued</span></div><div className="space-y-3 mt-5">{summary.members.map((worker) => <div key={worker.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4"><div className="flex items-start justify-between gap-3"><div><div className="font-semibold text-slate-800">{worker.name}</div><div className="text-xs text-slate-500 mt-1">{worker.email}</div></div><span className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${availabilityClass(worker.availability_status)}`}>{worker.availability_status.replaceAll("_", " ")}</span></div><div className="grid grid-cols-3 gap-2 mt-3 text-center text-xs"><div className="rounded-xl bg-white border border-slate-200 p-2"><div className="text-slate-400">Active</div><div className="font-mono font-bold mt-1">{worker.active_cases}</div></div><div className="rounded-xl bg-white border border-slate-200 p-2"><div className="text-slate-400">Queue</div><div className="font-mono font-bold mt-1">{worker.queued_cases}</div></div><div className="rounded-xl bg-white border border-slate-200 p-2"><div className="text-slate-400">Capacity</div><div className="font-mono font-bold mt-1">3</div></div></div>{worker.current_issue_codes.length > 0 && <div className="flex flex-wrap gap-1.5 mt-3">{worker.current_issue_codes.map((code) => <span key={code} className="tag bg-white text-slate-600 border border-slate-200">{code}</span>)}</div>}</div>)}</div></div>)}</div></section>}
         </div>

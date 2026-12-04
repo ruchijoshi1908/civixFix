@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -77,6 +77,11 @@ class AuthResponse(BaseModel):
     access_token: str
     token_type: str
     user: UserOut
+    demo_mode: bool = False
+
+
+class DemoSessionRequest(BaseModel):
+    role: Literal["citizen", "admin", "field_officer"] = "citizen"
 
 
 class ComplaintCreate(BaseModel):

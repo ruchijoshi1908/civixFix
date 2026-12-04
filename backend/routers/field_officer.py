@@ -13,6 +13,7 @@ from .. import models, schemas, sla_utils
 from ..ai.evidence_matching import compare_evidence
 from ..config import MAX_ACTIVE_CASES_PER_WORKER, UPLOAD_DIR
 from ..database import get_db
+from ..guest_demo import upload_prefix_for
 from ..department_mapping import department_for_category
 from ..security import require_roles
 from ..worker_routing import (
@@ -100,11 +101,11 @@ def _validate_photo(photo: UploadFile):
         photo.file.seek(0)
 
 
-def _save_photo(photo: UploadFile) -> str:
+def _save_photo(photo: UploadFile, prefix: str = "") -> str:
     ext = Path(photo.filename or "").suffix.lower() or ".jpg"
     if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
         ext = ".jpg"
-    path = UPLOAD_DIR / f"field_live_{uuid.uuid4().hex}{ext}"
+    path = UPLOAD_DIR / f"{prefix}field_live_{uuid.uuid4().hex}{ext}"
     with path.open("wb") as handle:
         shutil.copyfileobj(photo.file, handle)
     return str(path)
@@ -150,11 +151,11 @@ def _resolve_from_match(db: Session, issue: models.CivicIssue) -> None:
         )
         db.add(models.ActivityRecord(
             civic_issue_id=issue.id,
-            action="Officer assigned",
-            previous_value="Unassigned",
-            new_value=current_user.name,
-            actor=current_user.name,
-            reason="Worker claimed the case.",
+            action="Resolution evidence matched",
+            previous_value=old,
+            new_value=issue.status,
+            actor="CivicFix Evidence Engine",
+            reason="Citizen and field-officer completion evidence matched.",
         ))
     _sync_complaint_statuses(issue)
     if issue.assigned_to:
@@ -440,7 +441,7 @@ def capture_evidence(
     if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         raise HTTPException(400, "Invalid geotag coordinates")
     _validate_photo(photo)
-    path = _save_photo(photo)
+    path = _save_photo(photo, upload_prefix_for(db))
 
     evidence = models.FieldWorkEvidence(
         civic_issue_id=issue.id,

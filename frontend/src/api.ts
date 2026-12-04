@@ -15,6 +15,7 @@ import type {
   Notification,
   WorkerRoster,
   WorkerOverview,
+  DemoRole,
 } from "./types";
 
 const BASE = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
@@ -28,8 +29,6 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = localStorage.getItem("civicfix_token");
   if (
     token &&
-    path !== "/auth/login" &&
-    path !== "/auth/register" &&
     path !== "/auth/citizen/request-otp" &&
     path !== "/auth/citizen/verify-otp"
   ) {
@@ -62,6 +61,7 @@ export interface SubmitComplaintPayload {
   citizen_phone?: string;
   latitude?: number;
   longitude?: number;
+  location_text?: string;
   photo_latitude?: number;
   photo_longitude?: number;
   photo_capture_mode?: string;
@@ -105,9 +105,24 @@ export const api = {
   getDemoStatus() {
     return request<{
       demo_mode: boolean;
+      guest_demo_enabled: boolean;
       isolated_database: boolean;
       message: string;
     }>("/demo/status");
+  },
+
+  startDemo(role: DemoRole) {
+    return request<AuthResponse>("/demo/session", {
+      method: "POST",
+      body: JSON.stringify({ role }),
+    });
+  },
+
+  switchDemoRole(role: DemoRole) {
+    return request<AuthResponse>("/demo/switch-role", {
+      method: "POST",
+      body: JSON.stringify({ role }),
+    });
   },
 
   resetDemo() {
@@ -134,6 +149,7 @@ export const api = {
     if (payload.language) form.append("language", payload.language);
     if (payload.latitude != null) form.append("latitude", String(payload.latitude));
     if (payload.longitude != null) form.append("longitude", String(payload.longitude));
+    if (payload.location_text) form.append("location_text", payload.location_text);
     if (payload.photo_latitude != null) form.append("photo_latitude", String(payload.photo_latitude));
     if (payload.photo_longitude != null) form.append("photo_longitude", String(payload.photo_longitude));
     if (payload.photo_capture_mode) form.append("photo_capture_mode", payload.photo_capture_mode);

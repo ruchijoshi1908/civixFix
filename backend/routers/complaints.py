@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, Form, UploadFile, File, HTTPException
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session, joinedload
 
-from .. import models, schemas
+from .. import models, schemas, sla_utils
 from ..database import get_db
+from ..guest_demo import upload_prefix_for
 from ..config import UPLOAD_DIR
 from ..ai.classifier import classifier
 from ..ai.pipeline import run_triage
@@ -285,10 +286,11 @@ def create_complaint(
     citizen_phone: Optional[str] = Form(None),
     latitude: Optional[float] = Form(None),
     longitude: Optional[float] = Form(None),
+    location_text: Optional[str] = Form(None),
     photo_latitude: Optional[float] = Form(None),
     photo_longitude: Optional[float] = Form(None),
-    photo_capture_mode: str = Form(...),
-    image: UploadFile = File(...),
+    photo_capture_mode: Optional[str] = Form("none"),
+    image: Optional[UploadFile] = File(None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(require_roles(models.Role.CITIZEN.value)),
 ):
@@ -299,20 +301,35 @@ def create_complaint(
         category.value for category in models.IssueCategory
     }:
         raise HTTPException(422, "Choose a supported civic issue category.")
-    if photo_capture_mode != "live_camera":
-        raise HTTPException(400, "CivicFix accepts only live camera photos for complaint evidence.")
+    location_text = location_text.strip() if location_text else None
+    if location_text and len(location_text) > 250:
+        raise HTTPException(422, "Location must be 250 characters or fewer.")
+    photo_capture_mode = photo_capture_mode or "none"
+    demo_sample_upload = (
+        db.info.get("scope") == "guest_demo"
+        and photo_capture_mode == "demo_sample"
+    )
+    if image is None:
+        if photo_capture_mode != "none" or photo_latitude is not None or photo_longitude is not None:
+            raise HTTPException(400, "Photo details were supplied without a photo.")
+    elif photo_capture_mode not in {"live_camera", "upload"} and not demo_sample_upload:
+        raise HTTPException(400, "Choose a camera photo or a regular image upload.")
+    if image is not None and photo_capture_mode == "live_camera" and (
+        photo_latitude is None or photo_longitude is None
+    ):
+        raise HTTPException(400, "Live camera photos must include their capture location.")
 
     if (latitude is None) != (longitude is None):
         raise HTTPException(400, "Location coordinates must include both latitude and longitude.")
     if latitude is not None and longitude is not None:
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
             raise HTTPException(400, "The supplied location coordinates are invalid.")
-    else:
+    elif not location_text:
         location = extract_location(raw_text)
         if not location.matched:
             raise HTTPException(
                 400,
-                "Location is required. Use 'Use my location' or mention a specific landmark, gate, road, junction, or recognizable place in your report.",
+                "Location is required. Use 'Use my location', enter a place name, or mention a recognizable place in your report.",
             )
 
     complaint = models.Complaint(
@@ -320,6 +337,7 @@ def create_complaint(
         raw_text=raw_text,
         latitude=latitude,
         longitude=longitude,
+        location_text_raw=location_text,
     )
     db.add(complaint)
     db.flush()
@@ -339,54 +357,55 @@ def create_complaint(
         message=f"Your report is recorded as {triage['issue'].issue_code}.",
     )
 
-    _validate_image_file(image)
-    saved_path = _save_upload(image)
-    analysis = analyze_image(saved_path, complaint.category or "other")
-    if not analysis.relevant:
-        Path(saved_path).unlink(missing_ok=True)
-        db.rollback()
-        raise HTTPException(
-            422,
-            analysis.rejection_reason or "Please upload a clear photo of the civic problem.",
-        )
-
-    if (photo_latitude is None) != (photo_longitude is None):
-        Path(saved_path).unlink(missing_ok=True)
-        db.rollback()
-        raise HTTPException(400, "Photo coordinates must include both latitude and longitude.")
-    if photo_latitude is not None and photo_longitude is not None:
-        if not (-90 <= photo_latitude <= 90 and -180 <= photo_longitude <= 180):
+    if image is not None:
+        _validate_image_file(image)
+        saved_path = _save_upload(image, upload_prefix_for(db))
+        analysis = analyze_image(saved_path, complaint.category or "other")
+        if not analysis.relevant:
             Path(saved_path).unlink(missing_ok=True)
             db.rollback()
-            raise HTTPException(400, "The supplied photo coordinates are invalid.")
-        if latitude is not None and longitude is not None:
-            from ..ai.evidence_matching import haversine_meters
-            photo_distance = haversine_meters(latitude, longitude, photo_latitude, photo_longitude)
-            if photo_distance > 50:
+            raise HTTPException(
+                422,
+                analysis.rejection_reason or "Please upload a clear photo of the civic problem.",
+            )
+
+        if (photo_latitude is None) != (photo_longitude is None):
+            Path(saved_path).unlink(missing_ok=True)
+            db.rollback()
+            raise HTTPException(400, "Photo coordinates must include both latitude and longitude.")
+        if photo_latitude is not None and photo_longitude is not None:
+            if not (-90 <= photo_latitude <= 90 and -180 <= photo_longitude <= 180):
                 Path(saved_path).unlink(missing_ok=True)
                 db.rollback()
-                raise HTTPException(400, f"Photo location is {round(photo_distance)} m away from the reported location. Please capture the civic evidence at the issue location.")
+                raise HTTPException(400, "The supplied photo coordinates are invalid.")
+            if latitude is not None and longitude is not None:
+                from ..ai.evidence_matching import haversine_meters
+                photo_distance = haversine_meters(latitude, longitude, photo_latitude, photo_longitude)
+                if photo_distance > 50:
+                    Path(saved_path).unlink(missing_ok=True)
+                    db.rollback()
+                    raise HTTPException(400, f"Photo location is {round(photo_distance)} m away from the reported location. Please capture the civic evidence at the issue location.")
 
-    attachment = models.Attachment(
-        complaint_id=complaint.id,
-        file_path=saved_path,
-        content_type=image.content_type,
-        latitude=photo_latitude,
-        longitude=photo_longitude,
-        capture_mode=photo_capture_mode,
-        ai_tags=analysis.tags,
-        ai_confidence=analysis.supporting_confidence,
-        ai_notes=(
-            f"brightness={analysis.brightness}, "
-            f"edge_density={analysis.edge_density}, "
-            f"color_variance={analysis.color_variance}, "
-            f"document_score={analysis.document_score}, "
-            f"face_dominance={analysis.face_dominance}, "
-            f"civic_relevance={analysis.civic_relevance}"
-        ),
-    )
-    db.add(attachment)
-    db.flush()
+        attachment = models.Attachment(
+            complaint_id=complaint.id,
+            file_path=saved_path,
+            content_type=image.content_type,
+            latitude=photo_latitude,
+            longitude=photo_longitude,
+            capture_mode=photo_capture_mode,
+            ai_tags=analysis.tags,
+            ai_confidence=analysis.supporting_confidence,
+            ai_notes=(
+                f"brightness={analysis.brightness}, "
+                f"edge_density={analysis.edge_density}, "
+                f"color_variance={analysis.color_variance}, "
+                f"document_score={analysis.document_score}, "
+                f"face_dominance={analysis.face_dominance}, "
+                f"civic_relevance={analysis.civic_relevance}"
+            ),
+        )
+        db.add(attachment)
+        db.flush()
 
     db.commit()
     complaint = _load_complaint_for_response(db, complaint.id)
@@ -773,7 +792,7 @@ def upload_citizen_completion_evidence(
         raise HTTPException(400, "Invalid geotag coordinates")
     _validate_image_file(photo)
 
-    saved_path = _save_upload(photo, prefix="citizen_")
+    saved_path = _save_upload(photo, prefix=f"{upload_prefix_for(db)}citizen_")
     evidence = models.CitizenCompletionEvidence(
         complaint_id=complaint.id,
         civic_issue_id=complaint.civic_issue.id,

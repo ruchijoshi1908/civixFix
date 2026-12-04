@@ -10,6 +10,7 @@ from .worker_routing import fill_queue_for_category, refresh_all_worker_statuses
 
 
 def seed_if_empty(db: Session):
+    provision_accounts(db)
     if db.query(models.Location).first() is not None:
         return
     _seed_gazetteer(db); _seed_users(db); db.commit(); _seed_complaints(db); db.commit()

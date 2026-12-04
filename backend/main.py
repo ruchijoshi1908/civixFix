@@ -3,9 +3,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect, text
 
-from .database import Base, engine, SessionLocal
+from .database import (
+    Base,
+    GuestDemoSessionLocal,
+    engine,
+    get_db,
+    get_guest_demo_db,
+    guest_demo_database_isolated,
+    SessionLocal,
+)
 from .config import CORS_ORIGIN_REGEX, CORS_ORIGINS, UPLOAD_DIR
-from . import models
+from . import models, schemas
 from . import sla_utils
 from .config import DEMO_MODE
 from .routers import complaints, civic_issues, dashboard, sla, auth, field_officer, notifications
@@ -13,7 +21,8 @@ from .seed import seed_if_empty
 from .department_mapping import department_for_category
 from .worker_provisioning import provision_accounts, WORKER_ACCOUNTS
 from .worker_routing import fill_queue_for_category, refresh_all_worker_statuses
-from .security import require_roles
+from .security import get_current_user
+from .guest_demo import create_demo_session, initialize_guest_demo, reset_guest_demo
 
 app = FastAPI(
     title="CivicFix API",
@@ -224,26 +233,40 @@ def ensure_civic_departments(db):
 def demo_status():
     return {
         "demo_mode": DEMO_MODE,
-        "isolated_database": DEMO_MODE,
-        "message": "Fictional CivicFix demo data. External OTP/SMS integrations are not real.",
+        "guest_demo_enabled": guest_demo_database_isolated(),
+        "isolated_database": guest_demo_database_isolated(),
+        "message": "Guest demo uses fictional data in a separate database. SMS/OTP integrations are not used in the guest demo.",
     }
+
+
+@app.post("/demo/session", response_model=schemas.AuthResponse)
+def start_guest_demo(
+    payload: schemas.DemoSessionRequest,
+    db=Depends(get_guest_demo_db),
+):
+    return create_demo_session(db, payload.role)
+
+
+@app.post("/demo/switch-role", response_model=schemas.AuthResponse)
+def switch_guest_demo_role(
+    payload: schemas.DemoSessionRequest,
+    db=Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if db.info.get("scope") != "guest_demo":
+        raise HTTPException(403, "Role switching is only available in the guest demo.")
+    return create_demo_session(db, payload.role)
 
 
 @app.post("/demo/reset")
 def demo_reset(
-    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+    db=Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
-    if not DEMO_MODE:
-        raise HTTPException(403, "Demo reset is only available in isolated demo mode.")
-    from .reset_demo import reset_demo_database
-    db = SessionLocal()
-    try:
-        reset_demo_database(db)
-        return {"reset": True, "message": "The isolated demo database was reset."}
-    except RuntimeError as exc:
-        raise HTTPException(403, str(exc))
-    finally:
-        db.close()
+    if db.info.get("scope") != "guest_demo":
+        raise HTTPException(403, "Demo reset is only available in the isolated guest demo.")
+    reset_guest_demo(db)
+    return {"reset": True, "message": "The isolated guest demo was reset."}
 
 
 @app.on_event("startup")
@@ -267,6 +290,16 @@ def on_startup():
         db.commit()
     finally:
         db.close()
+    if guest_demo_database_isolated():
+        initialize_guest_demo()
+        guest_db = GuestDemoSessionLocal()
+        guest_db.info["scope"] = "guest_demo"
+        try:
+            ensure_civic_departments(guest_db)
+            refresh_all_worker_statuses(guest_db)
+            guest_db.commit()
+        finally:
+            guest_db.close()
 
 
 @app.get("/")

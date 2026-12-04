@@ -61,14 +61,21 @@ def _sign(message: str) -> str:
     )
 
 
-def create_access_token(user: models.User) -> str:
+def create_access_token(user: models.User, *, guest_demo: bool = False) -> str:
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": str(user.id),
         "role": user.role,
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(hours=ACCESS_TOKEN_HOURS)).timestamp()),
+        "exp": int(
+            (
+                now
+                + timedelta(hours=min(ACCESS_TOKEN_HOURS, 8) if guest_demo else ACCESS_TOKEN_HOURS)
+            ).timestamp()
+        ),
     }
+    if guest_demo:
+        payload["scope"] = "guest_demo"
     header = {"alg": "HS256", "typ": "JWT"}
     header_b64 = _b64encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
     payload_b64 = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
@@ -110,10 +117,21 @@ def get_current_user(
         )
     payload = decode_access_token(credentials.credentials)
     user = db.get(models.User, int(payload["sub"]))
-    if not user:
+    is_demo_session = payload.get("scope") == "guest_demo"
+    if is_demo_session != (db.info.get("scope") == "guest_demo"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User account no longer exists",
+            detail="Authentication token has the wrong data scope",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if (
+        not user
+        or not user.is_active
+        or payload.get("role") != user.role
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is inactive or no longer exists",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user

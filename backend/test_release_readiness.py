@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -7,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend import models, notifications
 from backend.database import Base
-from backend.routers import dashboard
+from backend.routers import complaints, dashboard
 
 
 class ReleaseReadinessTests(unittest.TestCase):
@@ -108,6 +110,86 @@ class ReleaseReadinessTests(unittest.TestCase):
         with patch("backend.reset_demo.DEMO_MODE", False):
             with self.assertRaisesRegex(RuntimeError, "disabled"):
                 reset_demo_database(self.session)
+
+    def test_citizen_report_accepts_manual_location_without_photo(self):
+        citizen = models.User(name="Citizen", role=models.Role.CITIZEN.value)
+        self.session.add(citizen)
+        self.session.flush()
+
+        def fake_triage(db, complaint, **_kwargs):
+            issue = models.CivicIssue(
+                category="other",
+                representative_text=complaint.raw_text,
+                location_text_raw=complaint.location_text_raw,
+            )
+            db.add(issue)
+            db.flush()
+            complaint.civic_issue = issue
+            complaint.category = "other"
+            db.flush()
+            return {
+                "issue": issue,
+                "sla_record": SimpleNamespace(due_at=None, target_hours=24),
+                "duplicate_info": {"is_duplicate": False},
+                "location_matched": False,
+            }
+
+        with patch.object(complaints, "run_triage", side_effect=fake_triage), \
+             patch.object(
+                 complaints,
+                 "_load_complaint_for_response",
+                 side_effect=lambda db, complaint_id: db.query(models.Complaint)
+                 .filter_by(id=complaint_id)
+                 .one(),
+             ):
+            response = complaints.create_complaint(
+                raw_text="The drain is overflowing",
+                language=None,
+                selected_category=None,
+                citizen_name=None,
+                citizen_phone=None,
+                latitude=None,
+                longitude=None,
+                location_text="Cedar Park",
+                photo_latitude=None,
+                photo_longitude=None,
+                photo_capture_mode="none",
+                image=None,
+                db=self.session,
+                current_user=citizen,
+            )
+
+        self.assertEqual(response.complaint.location_text_raw, "Cedar Park")
+        self.assertEqual(response.complaint.attachments, [])
+        self.assertEqual(
+            self.session.query(models.Attachment).count(),
+            0,
+        )
+
+    def test_photo_metadata_without_a_photo_is_rejected(self):
+        citizen = models.User(name="Citizen", role=models.Role.CITIZEN.value)
+        self.session.add(citizen)
+        self.session.flush()
+
+        with self.assertRaises(HTTPException) as invalid_photo:
+            complaints.create_complaint(
+                raw_text="The drain is overflowing",
+                language=None,
+                selected_category=None,
+                citizen_name=None,
+                citizen_phone=None,
+                latitude=None,
+                longitude=None,
+                location_text="Cedar Park",
+                photo_latitude=None,
+                photo_longitude=None,
+                photo_capture_mode="live_camera",
+                image=None,
+                db=self.session,
+                current_user=citizen,
+            )
+
+        self.assertEqual(invalid_photo.exception.status_code, 400)
 
 
 if __name__ == "__main__":

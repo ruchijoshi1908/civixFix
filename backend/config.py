@@ -41,8 +41,12 @@ DEMO_DATABASE_URL = os.getenv(
     "DEMO_DATABASE_URL",
     f"sqlite:///{BASE_DIR / 'civicfix-demo.db'}",
 )
+GUEST_DEMO_DATABASE_URL = os.getenv(
+    "GUEST_DEMO_DATABASE_URL",
+    f"sqlite:///{BASE_DIR / 'civicfix-guest-demo.db'}",
+)
 OTP_PROVIDER = os.getenv("OTP_PROVIDER", "auto").strip().lower()
-OTP_DEMO_MODE = os.getenv("OTP_DEMO_MODE", "true").lower() in {"1", "true", "yes", "on"}
+OTP_DEMO_MODE = os.getenv("OTP_DEMO_MODE", "false").lower() in {"1", "true", "yes", "on"}
 
 # Twilio Verify credentials. Keep these only in local .env / Render secrets.
 TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "").strip()

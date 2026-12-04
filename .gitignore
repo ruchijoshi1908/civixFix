@@ -16,6 +16,8 @@ venv/
 # Local database
 civicfix.db
 civicfix.db-journal
+civicfix-guest-demo.db
+civicfix-guest-demo.db-journal
 
 # Runtime uploads
 backend/uploads/*

@@ -4,7 +4,7 @@ CivicFix is a hackathon-grade civic service prototype for PS-18. It turns citize
 
 ## End-to-end flow
 
-Citizen OTP → multilingual text/voice complaint → live camera photo + GPS → civic classification → location intelligence → image relevance → duplicate detection → civic issue cluster → explainable priority → SLA → automatic category-aware worker routing → field worker work → live geotagged completion photo → optional citizen live after-work photo → evidence consistency check → admin confirmation/rejection → citizen rating/review.
+Citizen login or guest demo → multilingual text/voice complaint → optional camera or gallery photo → current or manually entered location → civic classification → duplicate detection → explainable priority → automatic category-aware worker routing → field-worker notes and live before/after photos → citizen verification → admin review → citizen rating/review.
 
 ## Technology stack
 
@@ -68,15 +68,15 @@ CivicFix provisions exactly **12 field-worker accounts: two workers for each of 
 
 After AI classification, the router checks only the matching category. It prefers an available worker, then the lowest active workload, and enforces the configurable capacity limit (`MAX_ACTIVE_CASES_PER_WORKER`, default 3). When both workers are at capacity, the issue remains `OPEN` and enters that category queue. When capacity is released, the queue is automatically filled.
 
-## Live-camera-only evidence
+## Complaint photos and verification evidence
 
-All civic evidence photos are captured from the live camera. The frontend uses `navigator.mediaDevices.getUserMedia()` through the reusable `LivePhotoCapture` component. There is no gallery/file-picker path.
+Citizen complaint photos are optional. Citizens can use the live camera or select a suitable existing photo from their device; uploaded photos are checked for civic relevance but are not treated as live, geotagged evidence. A complaint can also be submitted without a photo when its location is supplied.
 
-The backend also requires `capture_mode=live_camera`, so manually submitted gallery/file evidence is rejected by the evidence endpoints.
+Field-worker completion evidence and citizen after-work verification still require the live camera and capture location through the reusable `LivePhotoCapture` component. The backend enforces this for those evidence endpoints.
 
 Evidence paths:
 
-- Citizen complaint: live camera + GPS.
+- Citizen complaint: optional live camera or gallery photo; live capture location is recorded when available.
 - Field-worker completion: live camera + GPS.
 - Citizen after-work confirmation: optional live camera + GPS.
 
@@ -118,11 +118,15 @@ Frontend: `http://localhost:5173`
 Backend: `http://127.0.0.1:8000`
 Swagger: `http://127.0.0.1:8000/docs`
 
-## Demo mode
+## Public guest demo
 
-Set `CIVICFIX_DEMO_MODE=true` and provide a separate `DATABASE_URL`/demo database before starting the backend. Demo reset is accepted only for an authenticated admin and only when the running process is in demo mode. The reset deletes records only from the demo database and never touches the production database.
+The landing page's **Explore demo** option starts a signed, fictional demo session without registration, an email address, or a password. The citizen, authority, and field-officer views share the same sandbox records. The role switcher and reset control stay visible while exploring.
 
-For an isolated local demo, use:
+The guest demo uses its own database (`GUEST_DEMO_DATABASE_URL`, default `civicfix-guest-demo.db`) and demo-prefixed uploaded files. The backend selects this database only for server-signed guest-demo tokens; production tokens and unauthenticated requests continue to use `DATABASE_URL`. Account registration or password sign-in performed with an active guest token stays in the guest database and receives a guest-scoped token. The reset action is scoped to the guest database and its demo uploads; it cannot reset the live database. Never configure the guest demo URL to point at the production database.
+
+Demo sample image uploads are accepted only with a guest-demo token and are labeled as sample uploads rather than live-camera evidence. Classification, duplicate matching, routing, and priority calculations use the existing application logic; SMS/OTP delivery is not part of the guest demo.
+
+Citizens can sign in with mobile OTP or with an email and password. New citizens can create a password account at `/register`; passwords are salted and hashed before storage. Real mobile OTP delivery requires Twilio Verify credentials. For local OTP testing only, use a separate isolated demo database and explicitly enable demo OTP:
 
 ```env
 CIVICFIX_DEMO_MODE=true
@@ -131,13 +135,14 @@ DEMO_DATABASE_URL=sqlite:///./civicfix-demo.db
 OTP_DEMO_MODE=true
 ```
 
-The demo login page includes clearly labeled citizen, admin and field-officer launch options. The citizen option uses a local demo OTP. Admin and field-officer options use fictional seeded accounts.
+Demo OTP is returned only when the process is explicitly in demo mode and the primary URL matches the isolated demo URL. It is not a production authentication method.
 
 ## Deployment environment
 
 Required or strongly recommended variables:
 
 - `DATABASE_URL`: production PostgreSQL URL.
+- `GUEST_DEMO_DATABASE_URL`: separate persistent guest-demo database; must not match `DATABASE_URL`.
 - `AUTH_SECRET`: long random signing secret.
 - `CORS_ORIGINS`: comma-separated frontend origins.
 - `UPLOAD_DIR`: persistent writable directory or mounted volume.
@@ -152,7 +157,9 @@ Never commit real secrets or credentials. SQLite is suitable only for local/demo
 ## Routes
 
 - `/` — citizen landing page
-- `/login` — citizen OTP / admin email-password / service-worker email-password portal
+- `/demo` — public interactive guest demo
+- `/login` — citizen OTP or email-password / admin email-password / service-worker email-password portal
+- `/register` — citizen email-password registration
 - `/report` — citizen complaint intake
 - `/complaints` — citizen complaint history, optional after-work evidence and feedback
 - `/track` — public complaint tracking

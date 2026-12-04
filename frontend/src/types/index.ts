@@ -14,7 +14,10 @@ export interface AuthResponse {
   access_token: string;
   token_type: string;
   user: AuthUser;
+  demo_mode?: boolean;
 }
+
+export type DemoRole = "citizen" | "admin" | "field_officer";
 
 export interface CitizenOtpRequestResponse {
   message: string;
@@ -350,14 +353,14 @@ export const PRIORITY_COLORS: Record<PriorityBand, string> = {
 };
 
 export const STATUS_LABELS: Record<string, string> = {
-  open: "Open",
-  assigned: "Assigned",
-  in_progress: "In Progress",
-  resolved: "Resolved",
-  rejected: "Rejected",
-  awaiting_verification: "Awaiting Verification",
-  disputed: "Disputed",
-  reopened: "Reopened",
+  open: "New",
+  assigned: "Assigned to a team",
+  in_progress: "Work in progress",
+  resolved: "Fixed",
+  rejected: "Closed",
+  awaiting_verification: "Verify resolution",
+  disputed: "Under review",
+  reopened: "Reopened for follow-up",
   submitted: "Submitted",
   triaged: "Triaged",
   merged: "Merged",

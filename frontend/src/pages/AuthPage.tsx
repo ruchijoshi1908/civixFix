@@ -1,21 +1,21 @@
 import { FormEvent, useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import PageFrame from "../components/common/PageFrame";
 import { useAuth } from "../auth";
 import { useLanguage } from "../i18n";
-import { api } from "../api";
 
 function normalizePhone(value: string) {
   return value.replace(/\D/g, "").slice(-10);
 }
 
 export default function AuthPage({
-  mode: _mode,
+  mode,
 }: {
   mode: "login" | "register";
 }) {
   const {
     login,
+    register,
     requestCitizenOtp,
     verifyCitizenOtp,
   } = useAuth();
@@ -33,11 +33,16 @@ export default function AuthPage({
     useState<"details" | "otp">(
       "details",
     );
+  const [citizenAuthMode, setCitizenAuthMode] =
+    useState<"otp" | "password" | "register">(
+      mode === "register" ? "register" : "otp",
+    );
 
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
+  const [citizenPassword, setCitizenPassword] = useState("");
   const [demoOtp, setDemoOtp] =
     useState("");
   const [deliveryMode, setDeliveryMode] =
@@ -63,13 +68,6 @@ export default function AuthPage({
     useState("");
   const [busy, setBusy] =
     useState(false);
-  const [demoMode, setDemoMode] = useState(false);
-
-  useEffect(() => {
-    api.getDemoStatus()
-      .then((status) => setDemoMode(status.demo_mode))
-      .catch(() => setDemoMode(false));
-  }, []);
 
   useEffect(() => {
     if (
@@ -96,22 +94,28 @@ export default function AuthPage({
     retryAfter,
   ]);
 
-  const destination = () => {
+  const destination = (role: "citizen" | "admin" | "field_officer") => {
     const from = (
       location.state as {
         from?: string;
       } | null
     )?.from;
+    const defaultPath = role === "admin"
+      ? "/admin"
+      : role === "field_officer"
+        ? "/field-officer"
+        : "/report";
+    const allowedPath = role === "admin"
+      ? from?.startsWith("/admin")
+      : role === "field_officer"
+        ? from?.startsWith("/field-officer")
+        : ["/report", "/complaints", "/track"].some((path) => from?.startsWith(path));
 
-    if (
-      from &&
-      !from.startsWith("/login") &&
-      !from.startsWith("/register")
-    ) {
+    if (from && allowedPath) {
       return from;
     }
 
-    return "/report";
+    return defaultPath;
   };
 
   const requestOtp = async (
@@ -199,15 +203,12 @@ export default function AuthPage({
     setBusy(true);
 
     try {
-      await verifyCitizenOtp(
+      const user = await verifyCitizenOtp(
         phone,
         otp.trim(),
       );
-
-      navigate(
-        destination(),
-        { replace: true },
-      );
+      if (user.role !== "citizen") throw new Error("This sign-in method is for citizen accounts.");
+      navigate(destination("citizen"), { replace: true });
     } catch (err) {
       setError(
         err instanceof Error
@@ -219,14 +220,54 @@ export default function AuthPage({
     }
   };
 
+  const citizenPasswordSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      await login(email, citizenPassword, "citizen");
+      navigate(destination("citizen"), { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to sign in");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const citizenRegisterSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+    setInfo("");
+    const normalizedPhone = phone ? normalizePhone(phone) : "";
+    if (phone && (normalizedPhone.length !== 10 || !/^[6789]/.test(normalizedPhone))) {
+      setError(t("auth.invalidPhone"));
+      return;
+    }
+    setBusy(true);
+    try {
+      await register({
+        name: name.trim(),
+        email: email.trim(),
+        phone: normalizedPhone || undefined,
+        password: citizenPassword,
+      });
+      navigate(destination("citizen"), { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to create your account");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const fieldOfficerSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError("");
     setInfo("");
     setBusy(true);
     try {
-      const user = await login(fieldOfficerEmail, fieldOfficerPassword);
-      navigate(user.role === "field_officer" ? "/field-officer" : destination(), { replace: true });
+      await login(fieldOfficerEmail, fieldOfficerPassword, "field_officer");
+      navigate(destination("field_officer"), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in");
     } finally {
@@ -243,87 +284,14 @@ export default function AuthPage({
     setBusy(true);
 
     try {
-      const user =
-        await login(
-          adminEmail,
-          adminPassword,
-        );
-
-      navigate(
-        user.role === "admin"
-          ? "/admin"
-          : user.role === "field_officer"
-          ? "/field-officer"
-          : destination(),
-        { replace: true },
-      );
+      await login(adminEmail, adminPassword, "admin");
+      navigate(destination("admin"), { replace: true });
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : t("auth.verifyError"),
       );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const launchDemoCitizen = async () => {
-    setPortal("citizen");
-    setName("Demo Citizen");
-    setPhone("9876543210");
-    setError("");
-    setInfo("");
-    setBusy(true);
-    try {
-      const response = await requestCitizenOtp({
-        phone: "9876543210",
-        name: "Demo Citizen",
-        language,
-      });
-      setDemoOtp(response.demo_otp ?? "");
-      setDeliveryMode(response.delivery_mode);
-      setExpiresIn(response.expires_in_seconds);
-      setRetryAfter(response.retry_after_seconds);
-      setInfo("Demo citizen OTP ready. This is fictional local demo login.");
-      setCitizenStep("otp");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to prepare demo citizen login");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const launchDemoAdmin = async () => {
-    setPortal("admin");
-    setAdminEmail("admin@civicfix.local");
-    setAdminPassword("Admin@12345");
-    setError("");
-    setBusy(true);
-    try {
-      const user = await login("admin@civicfix.local", "Admin@12345");
-      navigate("/admin", { replace: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to start demo admin");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const launchDemoOfficer = async () => {
-    setPortal("field_officer");
-    setFieldOfficerEmail("pothole.worker01@civicfix.local");
-    setFieldOfficerPassword("CivicFix#Pothole01");
-    setError("");
-    setBusy(true);
-    try {
-      const user = await login(
-        "pothole.worker01@civicfix.local",
-        "CivicFix#Pothole01",
-      );
-      navigate(user.role === "field_officer" ? "/field-officer" : "/login", { replace: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to start demo officer");
     } finally {
       setBusy(false);
     }
@@ -339,18 +307,6 @@ export default function AuthPage({
           <h1>{t("auth.pageTitle")}</h1>
           <p>{t("auth.pageCopy")}</p>
         </div>
-
-        {demoMode && (
-          <div className="mb-5 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4">
-            <div className="text-[11px] uppercase tracking-widest text-indigo-700 font-bold">Isolated teacher/demo mode</div>
-            <p className="mt-1 text-sm text-slate-600">Use fictional accounts and the shared demo database. OTP and notification labels are simulated/local integrations.</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" className="btn-primary" disabled={busy} onClick={() => void launchDemoCitizen()}>Demo citizen</button>
-              <button type="button" className="btn-secondary" disabled={busy} onClick={() => void launchDemoAdmin()}>Demo admin</button>
-              <button type="button" className="btn-secondary" disabled={busy} onClick={() => void launchDemoOfficer()}>Demo field officer</button>
-            </div>
-          </div>
-        )}
 
         <div className="auth-layout">
           <div className="auth-intro">
@@ -457,7 +413,60 @@ export default function AuthPage({
             </div>
 
             {portal === "citizen" ? (
-              citizenStep === "details" ? (
+              citizenAuthMode === "register" ? (
+                <form onSubmit={citizenRegisterSubmit}>
+                  <div className="auth-card-heading">
+                    <div className="auth-number">01</div>
+                    <div>
+                      <div className="section-kicker">{t("auth.citizen")}</div>
+                      <h2>Create a citizen account</h2>
+                    </div>
+                  </div>
+                  <p className="auth-note">Use an email and password to sign in. Passwords are stored as salted hashes.</p>
+                  <label className="field-label">Full name</label>
+                  <input className="input-ui" value={name} onChange={(event) => setName(event.target.value)} minLength={2} required autoComplete="name" />
+                  <label className="field-label mt-5">Email</label>
+                  <input className="input-ui" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" />
+                  <label className="field-label mt-5">Mobile number <span>optional</span></label>
+                  <div className="phone-input-row">
+                    <span>+91</span>
+                    <input className="input-ui" type="tel" value={phone} onChange={(event) => setPhone(normalizePhone(event.target.value))} inputMode="numeric" maxLength={10} autoComplete="tel-national" />
+                  </div>
+                  <label className="field-label mt-5">Password</label>
+                  <input className="input-ui" type="password" value={citizenPassword} onChange={(event) => setCitizenPassword(event.target.value)} minLength={8} required autoComplete="new-password" />
+                  {error && <div className="auth-error" role="alert">{error}</div>}
+                  <button type="submit" disabled={busy} className="citizen-primary-btn w-full mt-6">
+                    {busy ? "Creating account…" : "Create account"}
+                  </button>
+                  <div className="otp-footer-row">
+                    <button type="button" className="text-link-button" onClick={() => setCitizenAuthMode("password")}>Already registered? Sign in</button>
+                    <Link className="text-link-button" to="/login">Use mobile OTP</Link>
+                  </div>
+                </form>
+              ) : citizenAuthMode === "password" ? (
+                <form onSubmit={citizenPasswordSubmit}>
+                  <div className="auth-card-heading">
+                    <div className="auth-number">01</div>
+                    <div>
+                      <div className="section-kicker">{t("auth.citizen")}</div>
+                      <h2>Sign in with email</h2>
+                    </div>
+                  </div>
+                  <p className="auth-note">Enter the email and password you used when creating your citizen account.</p>
+                  <label className="field-label">Email</label>
+                  <input className="input-ui" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" />
+                  <label className="field-label mt-5">Password</label>
+                  <input className="input-ui" type="password" value={citizenPassword} onChange={(event) => setCitizenPassword(event.target.value)} required autoComplete="current-password" />
+                  {error && <div className="auth-error" role="alert">{error}</div>}
+                  <button type="submit" disabled={busy} className="citizen-primary-btn w-full mt-6">
+                    {busy ? "Signing in…" : "Citizen sign in"}
+                  </button>
+                  <div className="otp-footer-row">
+                    <button type="button" className="text-link-button" onClick={() => setCitizenAuthMode("otp")}>Use mobile OTP</button>
+                    <Link className="text-link-button" to="/register">Create account</Link>
+                  </div>
+                </form>
+              ) : citizenStep === "details" ? (
                 <form
                   onSubmit={requestOtp}
                 >
@@ -571,14 +580,20 @@ export default function AuthPage({
                         )}
                   </button>
 
-                  {deliveryMode ===
-                    "demo" && (
+                  {deliveryMode === "demo" && demoOtp && (
                     <div className="demo-note">
                       {t(
                         "auth.demo",
                       )}
                     </div>
                   )}
+
+                  <div className="otp-footer-row mt-4">
+                    <button type="button" className="text-link-button" onClick={() => { setCitizenAuthMode("password"); setError(""); setInfo(""); }}>
+                      Use email and password
+                    </button>
+                    <Link className="text-link-button" to="/register">Create account</Link>
+                  </div>
                 </form>
               ) : (
                 <form
