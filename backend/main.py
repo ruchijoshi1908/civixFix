@@ -10,16 +10,17 @@ from .database import (
     get_db,
     get_guest_demo_db,
     guest_demo_database_isolated,
+    guest_demo_engine,
     SessionLocal,
 )
 from .config import CORS_ORIGIN_REGEX, CORS_ORIGINS, UPLOAD_DIR
 from . import models, schemas
 from . import sla_utils
 from .config import DEMO_MODE
-from .routers import complaints, civic_issues, dashboard, sla, auth, field_officer, notifications
+from .routers import complaints, civic_issues, dashboard, sla, auth, notifications
 from .seed import seed_if_empty
 from .department_mapping import department_for_category
-from .worker_provisioning import provision_accounts, WORKER_ACCOUNTS
+from .worker_provisioning import provision_accounts, INTERNAL_STAFF_RECORDS
 from .worker_routing import fill_queue_for_category, refresh_all_worker_statuses
 from .security import get_current_user
 from .guest_demo import create_demo_session, initialize_guest_demo, reset_guest_demo
@@ -29,7 +30,7 @@ app = FastAPI(
     description=(
         "AI Citizen Grievance Triage, Deduplication & Accountability -- "
         "multilingual classification, location extraction, duplicate detection, "
-        "explainable priority scoring, field-work routing, resolution evidence, "
+        "explainable priority scoring, internal staff assignment, resolution evidence, "
         "citizen reviews and an admin SLA work queue."
     ),
     version="1.1.0",
@@ -48,7 +49,6 @@ app.include_router(civic_issues.router)
 app.include_router(dashboard.router)
 app.include_router(sla.router)
 app.include_router(auth.router)
-app.include_router(field_officer.router)
 app.include_router(notifications.router)
 
 
@@ -145,6 +145,35 @@ def ensure_phase3_schema():
                 conn.execute(text("ALTER TABLE field_work_evidence ADD COLUMN evidence_phase VARCHAR DEFAULT 'after'"))
 
 
+def ensure_responsibility_schema(target_engine=engine):
+    inspector = inspect(target_engine)
+    tables = set(inspector.get_table_names())
+    if "complaints" in tables:
+        complaint_columns = {column["name"] for column in inspector.get_columns("complaints")}
+        with target_engine.begin() as conn:
+            if "title" not in complaint_columns:
+                conn.execute(text("ALTER TABLE complaints ADD COLUMN title VARCHAR"))
+            if "is_simulated" not in complaint_columns:
+                conn.execute(text("ALTER TABLE complaints ADD COLUMN is_simulated BOOLEAN DEFAULT FALSE"))
+    if "civic_issues" not in tables:
+        return
+    columns = {column["name"] for column in inspector.get_columns("civic_issues")}
+    with target_engine.begin() as conn:
+        if "responsibility_result" not in columns:
+            conn.execute(text("ALTER TABLE civic_issues ADD COLUMN responsibility_result JSON"))
+        if "is_simulated" not in columns:
+            conn.execute(text("ALTER TABLE civic_issues ADD COLUMN is_simulated BOOLEAN DEFAULT FALSE"))
+        if "responsibility_decision_audits" in tables:
+            audit_columns = {
+                column["name"]
+                for column in inspector.get_columns("responsibility_decision_audits")
+            }
+            if "previous_result" not in audit_columns:
+                conn.execute(text("ALTER TABLE responsibility_decision_audits ADD COLUMN previous_result JSON"))
+            if "new_result" not in audit_columns:
+                conn.execute(text("ALTER TABLE responsibility_decision_audits ADD COLUMN new_result JSON"))
+
+
 def ensure_worker_schema():
     inspector = inspect(engine)
     tables = inspector.get_table_names()
@@ -197,10 +226,13 @@ def ensure_civic_departments(db):
         "Neha Patil": "Drainage Worker 01",
     }
 
-    # Migrate legacy field-worker accounts to the new six-category roster.
-    valid_emails = {account.email for account in WORKER_ACCOUNTS}
+    for staff in db.query(models.User).filter(models.User.role == "field_officer").all():
+        staff.role = models.Role.INTERNAL_STAFF.value
+        staff.password_hash = None
+
+    valid_emails = {account.email for account in INTERNAL_STAFF_RECORDS}
     for officer in db.query(models.User).filter(
-        models.User.role == models.Role.FIELD_OFFICER.value
+        models.User.role == models.Role.INTERNAL_STAFF.value
     ).all():
         if officer.email in valid_emails:
             continue
@@ -217,7 +249,7 @@ def ensure_civic_departments(db):
         if issue.assigned_to in legacy_worker_assignment:
             issue.assigned_to = legacy_worker_assignment[issue.assigned_to]
             issue.assignment_source = issue.assignment_source or "Legacy assignment migrated"
-            issue.assignment_note = issue.assignment_note or "Legacy field-officer assignment migrated to the current six-category roster."
+            issue.assignment_note = issue.assignment_note or "Legacy staff assignment migrated to the current six-category roster."
         if issue.status in {
             models.IssueStatus.OPEN.value,
             models.IssueStatus.ASSIGNED.value,
@@ -247,17 +279,6 @@ def start_guest_demo(
     return create_demo_session(db, payload.role)
 
 
-@app.post("/demo/switch-role", response_model=schemas.AuthResponse)
-def switch_guest_demo_role(
-    payload: schemas.DemoSessionRequest,
-    db=Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    if db.info.get("scope") != "guest_demo":
-        raise HTTPException(403, "Role switching is only available in the guest demo.")
-    return create_demo_session(db, payload.role)
-
-
 @app.post("/demo/reset")
 def demo_reset(
     db=Depends(get_db),
@@ -276,6 +297,7 @@ def on_startup():
     ensure_evidence_schema()
     ensure_phase2_ai_schema()
     ensure_phase3_schema()
+    ensure_responsibility_schema(engine)
     ensure_worker_schema()
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
@@ -285,12 +307,13 @@ def on_startup():
         ensure_civic_departments(db)
         refresh_all_worker_statuses(db)
         sla_utils.escalate_overdue(db)
-        for category in {a.service_category for a in WORKER_ACCOUNTS if a.service_category}:
+        for category in {a.service_category for a in INTERNAL_STAFF_RECORDS if a.service_category}:
             fill_queue_for_category(db, category)
         db.commit()
     finally:
         db.close()
     if guest_demo_database_isolated():
+        ensure_responsibility_schema(guest_demo_engine)
         initialize_guest_demo()
         guest_db = GuestDemoSessionLocal()
         guest_db.info["scope"] = "guest_demo"

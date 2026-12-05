@@ -128,6 +128,7 @@ def get_current_user(
         not user
         or not user.is_active
         or payload.get("role") != user.role
+        or user.role not in {models.Role.CITIZEN.value, models.Role.ADMIN.value}
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

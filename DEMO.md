@@ -1,71 +1,25 @@
-# CivicFix 4–5 minute integrated demo
+# CivicFix two-role demo
 
-## 1. Citizen intake
+The public demo uses a separate fictional database shared by Citizen and Government/Admin sessions. Demo complaints and uploads are labelled simulated and never enter production records.
 
-Open `/login` → choose **Citizen** → request OTP (demo mode).
+## Citizen demo
 
-Go to `/report` and select Marathi. Use voice or type:
+1. Open **Explore demo** and choose **Citizen**.
+2. Report an issue with a description, category, location and optional evidence.
+3. Review the AI category suggestion and correct it if needed; inspect similar reports and the priority explanation.
+4. Submit and save the complaint ID.
+5. Track the issue, see its simulated responsibility assessment, status and any official response.
+6. Review resolution evidence, then verify or dispute the resolution.
 
-> आमच्या रस्त्यावर खूप मोठा खड्डा आहे.
+## Government/Admin demo
 
-Capture/share the issue location and add the complaint photo.
+1. Open **Explore demo** and choose **Government/Admin**.
+2. View the same incoming issue created in Citizen demo.
+3. Review or correct its category and responsibility assessment.
+4. Confirm or override the responsible organization and department with a reason.
+5. Manage internal staff assignment, progress, evidence and status in the single Admin dashboard.
+6. Post an official citizen-facing update or resolution explanation.
 
-Show the receipt:
+Return to Citizen demo to see Admin updates, resolution evidence and verification controls. Both demo roles share the isolated fictional dataset; reset only affects that dataset.
 
-- detected language
-- category + confidence
-- location
-- duplicate intelligence
-- explainable 100-point priority
-- SLA window
-
-## 2. Admin triage
-
-Open `/admin` and open the resulting civic issue. Show:
-
-- AI category
-- complaint count / duplicate consolidation
-- priority factors
-- SLA state
-- canonical department
-- assignment controls
-
-Assign it to the matching field officer department.
-
-## 3. Field officer
-
-Open `/login` → choose **Service Officer**. Use the corresponding demo account from `FIELD_OFFICER_SETUP.md`.
-
-Open the assigned complaint, click **Start work**, then upload a completion photo with browser location enabled. The upload is saved as field evidence and moves the work into progress.
-
-## 4. Citizen completion confirmation
-
-Return to the citizen account → `/complaints`. On the resolved/in-progress case, use **Upload after-work photo**. CivicFix captures current GPS coordinates and compares the citizen photo with the field-worker completion photo.
-
-Two outcomes can be demonstrated:
-
-- sufficiently consistent image + location → `verified` → issue automatically becomes `RESOLVED`
-- weaker pair → `needs_review` → admin confirmation required
-
-## 5. Admin evidence confirmation
-
-Open the same case in `/admin`. Show the **Resolution evidence** card:
-
-- worker completion photo
-- citizen after-work photo
-- visual similarity
-- location distance
-- combined consistency score
-- evidence status
-
-Click **Confirm completion** to record the final admin decision.
-
-For an unsuccessful evidence case, **Reject & review** returns an auto-resolved issue to `IN_PROGRESS`.
-
-## 6. Citizen feedback
-
-After resolution, the citizen can optionally submit a 1–5 star rating and written review. The admin case drawer shows the feedback summary alongside resolution evidence.
-
-## Story to tell the judges
-
-**Citizen speaks naturally → AI understands the civic issue → municipality deduplicates and prioritizes it → the right field officer receives it → work is completed with geotagged evidence → citizen can independently upload an after-work photo → AI checks whether the two pieces of evidence are geographically and visually consistent → admin confirms the outcome → citizen rates the service.**
+Responsibility results in guest demo are simulated, clearly labelled and not official jurisdiction or ownership determinations. No Bengaluru production responsibility mapping is bundled because boundary and asset ownership records have not been verified.

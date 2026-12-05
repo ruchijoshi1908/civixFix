@@ -1,6 +1,7 @@
 import unittest
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -23,6 +24,8 @@ from backend.routers.auth import (
     request_citizen_otp,
     verify_citizen_otp,
 )
+from backend.routers import civic_issues, complaints
+from backend.department_mapping import department_for_category
 from backend.security import (
     create_access_token,
     decode_access_token,
@@ -30,7 +33,7 @@ from backend.security import (
     hash_otp,
     hash_password,
 )
-from backend.worker_provisioning import ADMIN_ACCOUNTS, WORKER_ACCOUNTS
+from backend.worker_provisioning import ADMIN_ACCOUNTS, INTERNAL_STAFF_RECORDS
 
 
 class GuestDemoTests(unittest.TestCase):
@@ -73,17 +76,17 @@ class GuestDemoTests(unittest.TestCase):
         )
         self.demo_officer = models.User(
             name="Demo Officer",
-            email=WORKER_ACCOUNTS[0].email,
-            role=models.Role.FIELD_OFFICER.value,
+            email=INTERNAL_STAFF_RECORDS[0].email,
+            role=models.Role.INTERNAL_STAFF.value,
             service_category="pothole",
             department="Pothole Response",
         )
         self.live_officer = models.User(
             name="Live Officer",
             email="live-officer@example.test",
-            role=models.Role.FIELD_OFFICER.value,
+            role=models.Role.INTERNAL_STAFF.value,
             service_category="pothole",
-            password_hash=hash_password("field officer password"),
+            password_hash=hash_password("legacy staff password"),
         )
         self.live_citizen = models.User(
             name="Live Citizen",
@@ -105,7 +108,7 @@ class GuestDemoTests(unittest.TestCase):
         self.demo_engine.dispose()
         self.upload_dir.cleanup()
 
-    def test_staff_login_checks_hash_and_active_account(self):
+    def test_only_citizen_and_admin_accounts_can_log_in(self):
         response = login(
             schemas.LoginRequest(
                 email="LIVE-ADMIN@example.test",
@@ -116,14 +119,15 @@ class GuestDemoTests(unittest.TestCase):
         self.assertEqual(response.user.role, models.Role.ADMIN.value)
         self.assertNotIn("correct horse battery", self.live_admin.password_hash)
         self.assertEqual(decode_access_token(response.access_token)["role"], "admin")
-        officer_response = login(
-            schemas.LoginRequest(
-                email="live-officer@example.test",
-                password="field officer password",
-            ),
-            self.production,
-        )
-        self.assertEqual(officer_response.user.role, models.Role.FIELD_OFFICER.value)
+        with self.assertRaises(HTTPException) as internal_staff_login:
+            login(
+                schemas.LoginRequest(
+                    email="live-officer@example.test",
+                    password="legacy staff password",
+                ),
+                self.production,
+            )
+        self.assertEqual(internal_staff_login.exception.status_code, 401)
         citizen_response = login(
             schemas.LoginRequest(
                 email="live-citizen@example.test",
@@ -287,13 +291,16 @@ class GuestDemoTests(unittest.TestCase):
             live_generator.close()
         self.assertEqual(demo_payload["scope"], "guest_demo")
 
-    def test_demo_roles_share_fictional_database_identities(self):
+    def test_citizen_and_admin_demo_roles_share_fictional_database_identities(self):
         for role, expected_email in guest_demo.DEMO_ROLES.items():
             response = guest_demo.create_demo_session(self.demo, role)
             self.assertEqual(response["user"].email, expected_email)
             claims = decode_access_token(response["access_token"])
             self.assertEqual(claims["scope"], "guest_demo")
             self.assertEqual(claims["role"], role)
+        self.assertEqual(set(guest_demo.DEMO_ROLES), {"citizen", "admin"})
+        with self.assertRaises(HTTPException):
+            guest_demo.create_demo_session(self.demo, "field_officer")
 
         live_issue = models.CivicIssue(
             category="pothole",
@@ -316,6 +323,85 @@ class GuestDemoTests(unittest.TestCase):
         )
         citizen_db.close()
         authority_db.close()
+
+    def test_citizen_and_admin_manage_the_same_isolated_demo_complaint(self):
+        def fake_triage(db, complaint, **_kwargs):
+            issue = models.CivicIssue(
+                category="pothole",
+                representative_text=complaint.raw_text,
+                location_text_raw=complaint.location_text_raw,
+                latitude=complaint.latitude,
+                longitude=complaint.longitude,
+                department=department_for_category("pothole"),
+            )
+            db.add(issue)
+            db.flush()
+            complaint.civic_issue = issue
+            complaint.category = "pothole"
+            db.flush()
+            return {
+                "issue": issue,
+                "sla_record": SimpleNamespace(due_at=None, target_hours=24),
+                "duplicate_info": {"is_duplicate": False},
+                "location_matched": False,
+            }
+
+        with patch("backend.routers.complaints.run_triage", side_effect=fake_triage):
+            submitted = complaints.create_complaint(
+                raw_text="A deep pothole blocks Demo Street.",
+                language="en",
+                selected_category="pothole",
+                citizen_name="Demo Citizen",
+                citizen_phone=None,
+                latitude=12.9716,
+                longitude=77.5946,
+                location_text="Simulated Demo Street",
+                photo_latitude=None,
+                photo_longitude=None,
+                photo_capture_mode="none",
+                image=None,
+                db=self.demo,
+                current_user=self.demo_citizen,
+            )
+
+        incoming = civic_issues.list_civic_issues(
+            db=self.demo,
+            current_user=self.demo_admin,
+        )
+        self.assertIn(submitted.civic_issue_id, {issue.id for issue in incoming})
+        civic_issues.assign_issue(
+            submitted.civic_issue_id,
+            schemas.AssignmentUpdate(assigned_to=self.demo_officer.name),
+            db=self.demo,
+            current_user=self.demo_admin,
+        )
+        civic_issues.update_status(
+            submitted.civic_issue_id,
+            schemas.StatusUpdate(status="in_progress", note="Private dispatch note"),
+            db=self.demo,
+            current_user=self.demo_admin,
+        )
+        civic_issues.update_status(
+            submitted.civic_issue_id,
+            schemas.StatusUpdate(
+                status="resolved",
+                note="Private inspection note",
+                public_message="The simulated repair is complete and has been inspected.",
+            ),
+            db=self.demo,
+            current_user=self.demo_admin,
+        )
+        citizen_view = civic_issues.get_civic_issue(
+            submitted.civic_issue_id,
+            self.demo,
+            self.demo_citizen,
+        )
+
+        self.assertEqual(citizen_view.status, models.IssueStatus.RESOLVED.value)
+        self.assertEqual(citizen_view.official_responses[0].author, "Government/Admin")
+        self.assertEqual(citizen_view.official_responses[0].message, "The simulated repair is complete and has been inspected.")
+        self.assertEqual(citizen_view.activity_records, [])
+        self.assertEqual(self.production.query(models.CivicIssue).count(), 0)
 
     def test_demo_reset_cannot_delete_production_records(self):
         self.production.add(models.CivicIssue(

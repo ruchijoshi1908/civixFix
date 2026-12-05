@@ -17,7 +17,7 @@ export interface AuthResponse {
   demo_mode?: boolean;
 }
 
-export type DemoRole = "citizen" | "admin" | "field_officer";
+export type DemoRole = "citizen" | "admin";
 
 export interface CitizenOtpRequestResponse {
   message: string;
@@ -84,7 +84,7 @@ export interface WorkReview {
 export interface FieldWorkEvidence {
   id: number;
   civic_issue_id: number;
-  officer_id: number;
+  officer_id: number | null;
   file_path: string;
   content_type: string | null;
   latitude: number;
@@ -120,6 +120,7 @@ export interface CompletionEvidence {
 export interface Complaint {
   id: number;
   complaint_code: string;
+  title?: string | null;
   raw_text: string;
   citizen_name: string | null;
   citizen_email: string | null;
@@ -136,12 +137,20 @@ export interface Complaint {
   ai_reviewed_by: string | null;
   ai_reviewed_at: string | null;
   category_correction: IssueCategory | null;
+  is_simulated?: boolean;
   location_text_raw: string | null;
   location_confidence: number | null;
   latitude: number | null;
   longitude: number | null;
   status: string;
   civic_issue_id: number | null;
+  civic_issue_status?: string | null;
+  responsible_authority?: string | null;
+  responsible_department?: string | null;
+  responsibility_verification_status?: string | null;
+  responsibility_simulated?: boolean;
+  latest_update?: string | null;
+  latest_update_at?: string | null;
   created_at: string;
   attachments: Attachment[];
   review: WorkReview | null;
@@ -210,6 +219,117 @@ export interface ComplaintSubmitResponse {
   assigned_to?: string | null;
   assignment_source?: string | null;
   assignment_note?: string | null;
+  responsibility_result?: ResponsibilityResult | null;
+}
+
+export interface ResponsibilityResult {
+  city_scope?: {
+    slug: string;
+    name: string;
+    state: string;
+    verified: boolean;
+  };
+  detected_location: {
+    latitude: number | null;
+    longitude: number | null;
+    label: string | null;
+  };
+  infrastructure_type?: string | null;
+  responsible_organization?: string | null;
+  department?: string | null;
+  geographic_jurisdiction?: string | null;
+  ward?: string | null;
+  zone?: string | null;
+  service_area?: string | null;
+  local_office?: string | null;
+  supervising_authority?: string | null;
+  official_contact?: string | null;
+  official?: {
+    name: string | null;
+    designation: string | null;
+    source: string;
+  } | null;
+  suggested_authority: string | null;
+  suggested_department: string | null;
+  authority?: string | null;
+  reason: string;
+  confidence: number | null;
+  status: string;
+  verification_status?: string;
+  data_source: string | null;
+  source_reference?: Array<{
+    organization: string;
+    title: string | null;
+    url: string | null;
+    verification: string;
+    used_for_match: boolean;
+    last_verified_date?: string | null;
+    scope?: string;
+  }>;
+  alternative_authorities?: Array<{
+    organization: string;
+    short_name?: string | null;
+    department: string;
+    confidence: number;
+    reason: string;
+    official_contact?: string | null;
+    source_url?: string | null;
+    source_title?: string | null;
+    verification_status?: string | null;
+    last_checked_date?: string | null;
+  }>;
+  authority_coordination?: {
+    status: string;
+    updated_at: string | null;
+    note: string | null;
+    simulated: boolean;
+  } | null;
+  last_verified_date?: string | null;
+  manual_review_required: boolean;
+  simulated: boolean;
+  decision?: string | null;
+  decision_reason?: string | null;
+  misrouting_warning?: boolean;
+}
+
+export interface AuthorityKnowledgeRecord {
+  id: string;
+  organization_name: string;
+  short_name?: string;
+  organization_type: string;
+  department: string;
+  responsibility_categories: string[];
+  infrastructure_types: string[];
+  geographic_jurisdiction: string;
+  office_or_subdivision: string | null;
+  official_contact: string | null;
+  source_url: string;
+  source_title: string;
+  verification_status: string;
+  last_checked_date: string;
+  live_retrieval?: {
+    retrieval_mode: string;
+    reachable: boolean;
+    http_status: number | null;
+    retrieved_title: string | null;
+    checked_at: string;
+    error: string | null;
+  };
+}
+
+export interface ResponsibilityDecisionAudit {
+  id: number;
+  actor_id: number | null;
+  actor: string;
+  decision: string;
+  previous_authority: string | null;
+  authority: string;
+  previous_department: string | null;
+  department: string;
+  reason: string;
+  previous_result?: ResponsibilityResult | null;
+  new_result?: ResponsibilityResult | null;
+  created_at: string;
 }
 
 export interface PriorityFactor {
@@ -235,6 +355,13 @@ export interface ActivityRecord {
   new_value: string | null;
   actor: string;
   reason: string | null;
+  created_at: string;
+}
+
+export interface OfficialResponse {
+  id: number;
+  author: string;
+  message: string;
   created_at: string;
 }
 
@@ -265,7 +392,9 @@ export interface CivicIssueSummary {
   assigned_to: string | null;
   assignment_source: string | null;
   assignment_note: string | null;
+  responsibility_result?: ResponsibilityResult | null;
   complaint_count: number;
+  is_simulated?: boolean;
   community_support_count: number;
   escalation_level?: number;
   created_at: string;
@@ -286,6 +415,9 @@ export interface CivicIssueDetail extends CivicIssueSummary {
   escalated_at: string | null;
   escalation_reason: string | null;
   activity_records: ActivityRecord[];
+  official_responses: OfficialResponse[];
+  responsibility_result: ResponsibilityResult | null;
+  responsibility_audit: ResponsibilityDecisionAudit[];
 }
 
 export interface CompletionEvidenceResponse {
@@ -396,15 +528,4 @@ export interface WorkerRoster {
   active_cases: number;
   queued_cases: number;
   current_issue_codes: string[];
-}
-
-export interface WorkerOverview {
-  worker: WorkerRoster;
-  category: IssueCategory;
-  department: string;
-  max_active_cases: number;
-  category_open_cases: number;
-  category_active_cases: number;
-  category_resolved_cases: number;
-  sibling_workers: WorkerRoster[];
 }

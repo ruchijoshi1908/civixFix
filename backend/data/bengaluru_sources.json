@@ -1,0 +1,47 @@
+{
+  "city_slug": "bengaluru",
+  "state": "Karnataka",
+  "checked_on": "2026-12-04",
+  "sources": [
+    {
+      "id": "bbmp-portal",
+      "organization": "BBMP",
+      "title": "BBMP official portal",
+      "url": "https://bbmp.gov.in/",
+      "verification": "unavailable_during_check",
+      "scope": "Ward and zone records are a candidate source; no boundary or office record was retrieved."
+    },
+    {
+      "id": "kgis-portal",
+      "organization": "Karnataka State Remote Sensing Applications Centre",
+      "title": "Karnataka GIS Geoportal",
+      "url": "https://kgis.ksrsac.in/Geoportal/",
+      "verification": "access_denied_during_check",
+      "scope": "Potential official geographic layers; Bengaluru ward and asset-owner layers were not verified."
+    },
+    {
+      "id": "bwssb-sitemap",
+      "organization": "BWSSB",
+      "title": "BWSSB official sitemap",
+      "url": "https://bwssb.karnataka.gov.in/sitemap/en",
+      "verification": "official_catalog_listing_verified",
+      "scope": "Lists Jalapatha asset visualization in KGIS, Service Station, Other Offices, Contact Info, and BWSSB Office Location; no service-area geometry or issue-specific asset record was retrieved."
+    },
+    {
+      "id": "bescom-sitemap",
+      "organization": "BESCOM",
+      "title": "BESCOM official sitemap",
+      "url": "https://bescom.karnataka.gov.in/sitemap/en",
+      "verification": "official_catalog_listing_verified",
+      "scope": "Lists Details of HT & LT Lines, Enumeration of IPs and DTCs in GIS, BESCOM Officers & Staff, and a data-sharing policy; no subdivision boundary or issue-specific asset record was retrieved."
+    },
+    {
+      "id": "karnataka-contact-directory",
+      "organization": "Government of Karnataka",
+      "title": "Government Contact Directory",
+      "url": "https://karnataka.gov.in/gokdirectory/en",
+      "verification": "official_directory_page_verified",
+      "scope": "Official contact-directory landing page only; no responsible local office or official was resolved for a complaint."
+    }
+  ]
+}

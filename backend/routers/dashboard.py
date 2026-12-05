@@ -33,7 +33,7 @@ OPEN_STATES = {
 def get_metrics(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(
-        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
+        require_roles(models.Role.ADMIN.value)
     ),
 ):
     issues = db.query(models.CivicIssue).all()
@@ -97,7 +97,7 @@ def get_metrics(
 def get_hotspots(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(
-        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
+        require_roles(models.Role.ADMIN.value)
     ),
 ):
     issues = (
@@ -154,7 +154,7 @@ def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
 def get_map_points(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(
-        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
+        require_roles(models.Role.ADMIN.value)
     ),
 ):
     issues = (
@@ -250,3 +250,31 @@ def get_worker_summary(
         )
     db.commit()
     return {"max_active_cases_per_worker": MAX_ACTIVE_CASES_PER_WORKER, "categories": summary}
+
+
+@router.get("/authorities")
+def get_authority_knowledge_base(
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    from ..authority_research import load_authorities, load_source_registry
+
+    return {
+        "city": "Bengaluru, Karnataka",
+        "authorities": load_authorities(),
+        "source_registry": load_source_registry(),
+    }
+
+
+@router.post("/authorities/research")
+def refresh_authority_knowledge_base(
+    live_web: bool = True,
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    from ..authority_research import research_authorities
+
+    records = research_authorities(live_web=live_web)
+    return {
+        "city": "Bengaluru, Karnataka",
+        "live_web_attempted": live_web,
+        "authorities": records,
+    }

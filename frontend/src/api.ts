@@ -14,8 +14,10 @@ import type {
   CompletionEvidenceResponse,
   Notification,
   WorkerRoster,
-  WorkerOverview,
   DemoRole,
+  ResponsibilityResult,
+  OfficialResponse,
+  AuthorityKnowledgeRecord,
 } from "./types";
 
 const BASE = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
@@ -55,6 +57,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export interface SubmitComplaintPayload {
+  title?: string;
   raw_text: string;
   language?: string;
   citizen_name?: string;
@@ -118,13 +121,6 @@ export const api = {
     });
   },
 
-  switchDemoRole(role: DemoRole) {
-    return request<AuthResponse>("/demo/switch-role", {
-      method: "POST",
-      body: JSON.stringify({ role }),
-    });
-  },
-
   resetDemo() {
     return request<{ reset: boolean; message: string }>("/demo/reset", { method: "POST" });
   },
@@ -145,6 +141,7 @@ export const api = {
 
   submitComplaint(payload: SubmitComplaintPayload): Promise<ComplaintSubmitResponse> {
     const form = new FormData();
+    if (payload.title) form.append("title", payload.title);
     form.append("raw_text", payload.raw_text);
     if (payload.language) form.append("language", payload.language);
     if (payload.latitude != null) form.append("latitude", String(payload.latitude));
@@ -200,6 +197,21 @@ export const api = {
         shared_terms: string[];
       } | null;
     }>("/complaints/duplicate-suggestions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  assessResponsibility(payload: {
+    category: IssueCategory;
+    latitude?: number;
+    longitude?: number;
+    location?: string;
+    description?: string;
+    infrastructure_type?: string;
+    live_research?: boolean;
+  }) {
+    return request<ResponsibilityResult>("/complaints/responsibility-assessment", {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -300,10 +312,39 @@ export const api = {
     return request<CivicIssueDetail>(`/civic-issues/${id}`);
   },
 
-  updateStatus(id: number, status: string, changedBy: string, note?: string) {
+  updateStatus(id: number, status: string, changedBy: string, note?: string, publicMessage?: string) {
     return request<CivicIssueDetail>(`/civic-issues/${id}/status`, {
       method: "PATCH",
-      body: JSON.stringify({ status, changed_by: changedBy, note }),
+      body: JSON.stringify({ status, changed_by: changedBy, note, public_message: publicMessage }),
+    });
+  },
+
+  addOfficialResponse(id: number, message: string) {
+    return request<OfficialResponse>(`/civic-issues/${id}/official-responses`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    });
+  },
+
+  uploadAdminWorkEvidence(
+    id: number,
+    photo: File,
+    latitude: number,
+    longitude: number,
+    note?: string,
+    evidencePhase: "before" | "after" = "after",
+    captureMode: "live_camera" | "admin_upload" = "live_camera",
+  ) {
+    const form = new FormData();
+    form.append("photo", photo);
+    form.append("latitude", String(latitude));
+    form.append("longitude", String(longitude));
+    form.append("capture_mode", captureMode);
+    form.append("evidence_phase", evidencePhase);
+    if (note?.trim()) form.append("note", note.trim());
+    return request<FieldWorkEvidence>(`/civic-issues/${id}/work-evidence`, {
+      method: "POST",
+      body: form,
     });
   },
 
@@ -311,6 +352,37 @@ export const api = {
     return request<CivicIssueDetail>(`/civic-issues/${id}/assign`, {
       method: "PATCH",
       body: JSON.stringify({ assigned_to: assignedTo, department, changed_by: "Admin Console" }),
+    });
+  },
+
+  decideResponsibility(
+    id: number,
+    decision: "confirm" | "override",
+    details: {
+      authority: string;
+      department: string;
+      reason: string;
+      source: string;
+      jurisdiction?: string;
+      service_area?: string;
+      local_office?: string;
+      supervising_authority?: string;
+      official_contact?: string;
+      source_url?: string;
+      last_verified_date?: string;
+      coordination_status?: "not_contacted" | "contacted" | "notified" | "assigned";
+      coordination_note?: string;
+    },
+  ) {
+    return request<CivicIssueDetail>(`/civic-issues/${id}/responsibility`, {
+      method: "PATCH",
+      body: JSON.stringify({ decision, ...details }),
+    });
+  },
+
+  researchIssueResponsibility(id: number, liveWeb = true) {
+    return request<CivicIssueDetail>(`/civic-issues/${id}/research-responsibility?live_web=${liveWeb}`, {
+      method: "POST",
     });
   },
 
@@ -334,12 +406,12 @@ export const api = {
     });
   },
 
-  decideCompletionEvidence(issueId: number, evidenceId: number, approved: boolean, note?: string) {
+  decideCompletionEvidence(issueId: number, evidenceId: number, approved: boolean, note?: string, publicMessage?: string) {
     return request<CompletionEvidenceResponse>(
       `/civic-issues/${issueId}/completion-evidence/${evidenceId}/decision`,
       {
         method: "PATCH",
-        body: JSON.stringify({ approved, note: note?.trim() || undefined }),
+        body: JSON.stringify({ approved, note: note?.trim() || undefined, public_message: publicMessage?.trim() || undefined }),
       },
     );
   },
@@ -364,42 +436,6 @@ export const api = {
     }>("/dashboard/hotspots");
   },
 
-  getFieldOfficerIssues() {
-    return request<CivicIssueDetail[]>("/field-officer/issues");
-  },
-
-  getFieldOfficerIssue(id: number) {
-    return request<CivicIssueDetail>(`/field-officer/issues/${id}`);
-  },
-
-  updateFieldOfficerStatus(id: number, status: string, note?: string) {
-    return request<CivicIssueDetail>(`/field-officer/issues/${id}/status`, {
-      method: "PATCH",
-      body: JSON.stringify({ status, changed_by: "Field Officer", note }),
-    });
-  },
-
-  uploadFieldWorkEvidence(
-    id: number,
-    photo: File,
-    latitude: number,
-    longitude: number,
-    note?: string,
-    evidencePhase: "before" | "after" = "after",
-  ) {
-    const form = new FormData();
-    form.append("photo", photo);
-    form.append("latitude", String(latitude));
-    form.append("longitude", String(longitude));
-    form.append("capture_mode", "live_camera");
-    form.append("evidence_phase", evidencePhase);
-    if (note?.trim()) form.append("note", note.trim());
-    return request<FieldWorkEvidence>(`/field-officer/issues/${id}/evidence`, {
-      method: "POST",
-      body: form,
-    });
-  },
-
   getWorkerRoster(category?: string) {
     const query = category ? `?category=${encodeURIComponent(category)}` : "";
     return request<WorkerRoster[]>(`/dashboard/workers${query}`);
@@ -409,12 +445,29 @@ export const api = {
     return request<{ max_active_cases_per_worker: number; categories: Array<{ category: string; department: string; workers: number; available: number; busy: number; at_capacity: number; active_cases: number; queued_cases: number }> }>("/dashboard/workers/summary");
   },
 
-  getFieldOfficerOverview() {
-    return request<WorkerOverview>("/field-officer/overview");
+  getAuthorityKnowledgeBase() {
+    return request<{
+      city: string;
+      authorities: AuthorityKnowledgeRecord[];
+      source_registry: Array<{
+        id: string;
+        organization: string;
+        title: string;
+        url: string;
+        verification: string;
+        scope: string;
+      }>;
+    }>("/dashboard/authorities");
   },
 
-  claimFieldOfficerIssue(id: number) {
-    return request<CivicIssueDetail>(`/field-officer/issues/${id}/claim`, { method: "POST" });
+  refreshAuthorityKnowledgeBase(liveWeb = true) {
+    return request<{
+      city: string;
+      live_web_attempted: boolean;
+      authorities: AuthorityKnowledgeRecord[];
+    }>(`/dashboard/authorities/research?live_web=${liveWeb}`, {
+      method: "POST",
+    });
   },
 
   getSlaSummary() {

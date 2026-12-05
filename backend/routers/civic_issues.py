@@ -1,14 +1,19 @@
 from datetime import datetime, timezone
+from pathlib import Path
+import shutil
+import uuid
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from .. import models, schemas, sla_utils
 from ..database import get_db
 from ..department_mapping import DEPARTMENT_NAMES, department_for_category
-from ..config import MAX_ACTIVE_CASES_PER_WORKER
+from ..config import MAX_ACTIVE_CASES_PER_WORKER, UPLOAD_DIR
+from ..guest_demo import upload_prefix_for
 from ..security import get_current_user, require_roles
 from ..worker_routing import (
     fill_queue_for_category,
@@ -28,6 +33,7 @@ VALID_TRANSITIONS = {
         models.IssueStatus.OPEN.value,
     },
     models.IssueStatus.IN_PROGRESS.value: {
+        models.IssueStatus.AWAITING_VERIFICATION.value,
         models.IssueStatus.RESOLVED.value,
         models.IssueStatus.ASSIGNED.value,
     },
@@ -90,6 +96,8 @@ def _load_issue(db: Session, issue_id: int):
             joinedload(models.CivicIssue.status_history),
             joinedload(models.CivicIssue.sla_record),
             joinedload(models.CivicIssue.activity_records),
+            joinedload(models.CivicIssue.official_responses),
+            joinedload(models.CivicIssue.responsibility_audit),
         )
         .filter(models.CivicIssue.id == issue_id)
         .first()
@@ -105,9 +113,7 @@ def list_civic_issues(
     min_score: Optional[int] = None,
     department: Optional[str] = None,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(
-        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
-    ),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
 ):
     sla_utils.escalate_overdue(db)
     query = (
@@ -166,20 +172,21 @@ def get_civic_issue(
     if not issue:
         raise HTTPException(404, "Civic issue not found")
 
-    if current_user.role not in {
-        models.Role.ADMIN.value,
-        models.Role.FIELD_OFFICER.value,
-    }:
+    if current_user.role == models.Role.CITIZEN.value:
         owns_issue = any(
             complaint.citizen_id == current_user.id for complaint in issue.complaints
         )
         if not owns_issue:
             raise HTTPException(403, "You can only view civic cases linked to your reports")
+    elif current_user.role != models.Role.ADMIN.value:
+        raise HTTPException(403, "You do not have access to this civic case.")
 
     if issue.sla_record:
         sla_utils.recompute_state(issue.sla_record)
 
     issue.status_history.sort(key=lambda history: history.changed_at)
+    issue.responsibility_audit.sort(key=lambda record: record.created_at)
+    issue.official_responses.sort(key=lambda response: response.created_at)
     issue.field_work_evidence.sort(key=lambda evidence: evidence.uploaded_at, reverse=True)
     issue.completion_evidence.sort(key=lambda evidence: evidence.uploaded_at, reverse=True)
     for complaint in issue.complaints:
@@ -187,7 +194,178 @@ def get_civic_issue(
             key=lambda evidence: evidence.uploaded_at, reverse=True
         )
     db.commit()
-    return issue
+    response = schemas.CivicIssueOut.model_validate(issue)
+    if current_user.role == models.Role.CITIZEN.value:
+        owned_ids = {
+            complaint.id
+            for complaint in issue.complaints
+            if complaint.citizen_id == current_user.id
+        }
+        response.complaints = [
+            complaint for complaint in response.complaints
+            if complaint.id in owned_ids
+        ]
+        response.completion_evidence = [
+            evidence for evidence in response.completion_evidence
+            if evidence.citizen_id == current_user.id
+        ]
+        response.assigned_to = None
+        response.assignment_source = None
+        response.assignment_note = None
+        response.activity_records = []
+        response.responsibility_audit = []
+        response.official_responses = [
+            item.model_copy(update={"author": "Government/Admin"})
+            for item in response.official_responses
+        ]
+        response.status_history = [
+            history.model_copy(update={"changed_by": "Government/Admin", "note": None})
+            for history in response.status_history
+        ]
+        response.field_work_evidence = [
+            evidence.model_copy(update={"officer_id": None, "note": None})
+            for evidence in response.field_work_evidence
+        ]
+    return response
+
+
+@router.patch("/{issue_id}/responsibility", response_model=schemas.CivicIssueOut)
+def decide_responsibility(
+    issue_id: int,
+    payload: schemas.ResponsibilityDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    issue = _load_issue(db, issue_id)
+    if not issue:
+        raise HTTPException(404, "Civic issue not found")
+    previous = dict(issue.responsibility_result or {})
+    previous_authority = previous.get("authority") or previous.get("suggested_authority")
+    previous_department = previous.get("department") or previous.get("suggested_department")
+
+    updated = dict(previous)
+    existing_coord = dict(previous.get("authority_coordination") or {})
+    coord_status = payload.coordination_status or existing_coord.get("status") or "not_contacted"
+    is_sim = bool(issue.is_simulated or previous.get("simulated") or db.info.get("scope") == "guest_demo")
+    coord_note = payload.coordination_note or existing_coord.get("note")
+    if is_sim and coord_status != "not_contacted" and not coord_note:
+        coord_note = "Simulated workflow record only — no real government authority was contacted."
+    updated.update({
+        "responsible_organization": payload.authority,
+        "authority": payload.authority,
+        "suggested_authority": payload.authority,
+        "department": payload.department,
+        "suggested_department": payload.department,
+        "geographic_jurisdiction": payload.jurisdiction,
+        "service_area": payload.service_area,
+        "local_office": payload.local_office,
+        "supervising_authority": payload.supervising_authority,
+        "official_contact": payload.official_contact,
+        "official": None,
+        "decision": payload.decision,
+        "decision_reason": payload.reason,
+        "suggestion_reason": previous.get("reason"),
+        "reason": payload.reason,
+        "status": "verified",
+        "verification_status": "Verified by administrator (simulated)" if is_sim else "Verified by administrator",
+        "confidence": 1.0,
+        "manual_review_required": False,
+        "data_source": payload.source,
+        "source_reference": [{
+            "organization": payload.authority,
+            "title": payload.source,
+            "url": payload.source_url,
+            "verification": "administrator_review",
+            "last_verified_date": (
+                payload.last_verified_date.isoformat()
+                if payload.last_verified_date
+                else None
+            ),
+            "used_for_match": True,
+        }],
+        "last_verified_date": (
+            payload.last_verified_date.isoformat()
+            if payload.last_verified_date
+            else None
+        ),
+        "misrouting_warning": bool(
+            issue.department
+            and payload.department.casefold() != issue.department.casefold()
+        ),
+        "authority_coordination": {
+            "status": coord_status,
+            "updated_at": datetime.now(timezone.utc).isoformat() if payload.coordination_status else existing_coord.get("updated_at"),
+            "note": coord_note,
+            "simulated": is_sim,
+        },
+    })
+    issue.responsibility_result = updated
+    db.add(models.ResponsibilityDecisionAudit(
+        civic_issue_id=issue.id,
+        actor_id=current_user.id,
+        actor=current_user.name,
+        decision=payload.decision,
+        previous_authority=previous_authority,
+        authority=payload.authority,
+        previous_department=previous_department,
+        department=payload.department,
+        reason=payload.reason,
+        previous_result=previous or None,
+        new_result=updated,
+    ))
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Responsibility confirmed" if payload.decision == "confirm" else "Responsibility overridden",
+        previous_value=f"{previous_authority or 'Unassigned'} / {previous_department or 'Unassigned'}",
+        new_value=f"{payload.authority} / {payload.department} ({coord_status.replace('_', ' ')})",
+        actor=current_user.name,
+        reason=payload.reason,
+    ))
+    db.commit()
+    return _load_issue(db, issue_id)
+
+
+@router.post("/{issue_id}/research-responsibility", response_model=schemas.CivicIssueOut)
+def research_issue_responsibility(
+    issue_id: int,
+    live_web: bool = True,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    issue = _load_issue(db, issue_id)
+    if not issue:
+        raise HTTPException(404, "Civic issue not found")
+
+    from ..responsibility import assess_responsibility, responsibility_matches_department
+
+    previous = dict(issue.responsibility_result or {})
+    descriptions = " ".join(c.raw_text for c in issue.complaints if c.raw_text) or issue.representative_text
+    assessed = assess_responsibility(
+        issue.latitude,
+        issue.longitude,
+        issue.category,
+        issue.location_text_raw,
+        demo=bool(issue.is_simulated or db.info.get("scope") == "guest_demo"),
+        description=descriptions,
+        live_research=live_web,
+    )
+    if previous.get("authority_coordination"):
+        assessed["authority_coordination"] = previous["authority_coordination"]
+    assessed["misrouting_warning"] = bool(
+        assessed.get("suggested_department")
+        and not responsibility_matches_department(assessed, issue.department)
+    )
+    issue.responsibility_result = assessed
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Responsibility re-assessed",
+        previous_value=previous.get("responsible_organization") or previous.get("suggested_authority") or "Unassigned",
+        new_value=assessed.get("responsible_organization") or assessed.get("suggested_authority") or "Needs manual review",
+        actor=current_user.name,
+        reason="Re-analyzed via Bengaluru Authority Knowledge Base" + (" with live source check." if live_web else "."),
+    ))
+    db.commit()
+    return _load_issue(db, issue_id)
 
 
 @router.patch("/{issue_id}/status", response_model=schemas.CivicIssueOut)
@@ -196,7 +374,7 @@ def update_status(
     payload: schemas.StatusUpdate,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(
-        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
+        require_roles(models.Role.ADMIN.value)
     ),
 ):
     issue = db.get(models.CivicIssue, issue_id)
@@ -209,14 +387,15 @@ def update_status(
     if new_status != issue.status and new_status not in VALID_TRANSITIONS[issue.status]:
         raise HTTPException(400, f"Cannot move issue from '{issue.status}' to '{new_status}'.")
 
-    if current_user.role == models.Role.FIELD_OFFICER.value:
-        if issue.category != current_user.service_category:
-            raise HTTPException(403, "This case belongs to another service category.")
-        if issue.assigned_to not in {current_user.name, current_user.email}:
-            raise HTTPException(403, "This case is not assigned to your worker account.")
-
-    actor = current_user.name if current_user.role != models.Role.ADMIN.value else (payload.changed_by or current_user.name)
+    actor = current_user.name
     old_status = issue.status
+    public_message = (payload.public_message or "").strip()
+    if len(public_message) > 2000:
+        raise HTTPException(422, "Citizen-facing updates must be 2000 characters or fewer.")
+    if new_status == models.IssueStatus.AWAITING_VERIFICATION.value and not public_message:
+        raise HTTPException(422, "Add a citizen-facing resolution report before requesting citizen confirmation.")
+    if new_status == models.IssueStatus.RESOLVED.value and not public_message:
+        raise HTTPException(422, "Add a citizen-facing resolution explanation before resolving this issue.")
     issue.status = new_status
     if new_status == models.IssueStatus.RESOLVED.value:
         issue.resolved_at = datetime.now(timezone.utc)
@@ -234,23 +413,29 @@ def update_status(
             from_status=old_status,
             to_status=new_status,
             changed_by=actor,
-            note=payload.note,
+            note=None,
         )
     )
     db.add(
         models.ActivityRecord(
             civic_issue_id=issue.id,
-            action="Officer status update",
+            action="Admin status update",
             previous_value=old_status,
             new_value=new_status,
             actor=actor,
             reason=payload.note,
         )
     )
+    if public_message:
+        db.add(models.OfficialResponse(
+            civic_issue_id=issue.id,
+            author=actor,
+            message=public_message,
+        ))
     _sync_complaint_statuses(issue)
     if issue.assigned_to:
         worker = db.query(models.User).filter(
-            models.User.role == models.Role.FIELD_OFFICER.value,
+            models.User.role == models.Role.INTERNAL_STAFF.value,
             or_(models.User.name == issue.assigned_to, models.User.email == issue.assigned_to),
         ).first()
         if worker:
@@ -267,6 +452,134 @@ def update_status(
     )
     db.commit()
     return get_civic_issue(issue_id, db, current_user)
+
+
+@router.post(
+    "/{issue_id}/official-responses",
+    response_model=schemas.OfficialResponseOut,
+)
+def add_official_response(
+    issue_id: int,
+    payload: schemas.OfficialResponseCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    issue = db.get(models.CivicIssue, issue_id)
+    if not issue:
+        raise HTTPException(404, "Civic issue not found")
+    response = models.OfficialResponse(
+        civic_issue_id=issue.id,
+        author=current_user.name,
+        message=payload.message,
+    )
+    db.add(response)
+    from ..notifications import notify_issue_citizens
+    notify_issue_citizens(
+        db,
+        issue,
+        kind="official_response",
+        title="Official response",
+        message=f"An update was posted for {issue.issue_code}.",
+    )
+    db.commit()
+    db.refresh(response)
+    return response
+
+
+@router.post(
+    "/{issue_id}/work-evidence",
+    response_model=schemas.FieldWorkEvidenceOut,
+)
+def upload_admin_work_evidence(
+    issue_id: int,
+    latitude: float = Form(...),
+    longitude: float = Form(...),
+    capture_mode: str = Form(...),
+    evidence_phase: str = Form("after"),
+    note: Optional[str] = Form(None),
+    photo: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.ADMIN.value)),
+):
+    issue = db.get(models.CivicIssue, issue_id)
+    if not issue:
+        raise HTTPException(404, "Civic issue not found")
+    if issue.status not in {
+        models.IssueStatus.ASSIGNED.value,
+        models.IssueStatus.IN_PROGRESS.value,
+        models.IssueStatus.REOPENED.value,
+    }:
+        raise HTTPException(400, "Work evidence can only be attached to an assigned, in-progress, or reopened issue.")
+    if capture_mode not in {"live_camera", "admin_upload"}:
+        raise HTTPException(400, "Only live camera or administrator completion upload evidence is accepted.")
+    if evidence_phase not in {"before", "after"}:
+        raise HTTPException(400, "Evidence phase must be 'before' or 'after'.")
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        raise HTTPException(400, "Invalid geotag coordinates")
+    if photo.content_type not in {"image/jpeg", "image/png", "image/webp", "image/jpg"}:
+        raise HTTPException(400, f"Unsupported image type: {photo.content_type}")
+    data = photo.file.read(8 * 1024 * 1024 + 1)
+    photo.file.seek(0)
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(400, "Image must be 8 MB or smaller")
+    try:
+        with Image.open(photo.file) as image:
+            image.verify()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise HTTPException(400, "The camera capture is not a valid image.") from exc
+    finally:
+        photo.file.seek(0)
+    extension = Path(photo.filename or "").suffix.lower() or ".jpg"
+    if extension not in {".jpg", ".jpeg", ".png", ".webp"}:
+        extension = ".jpg"
+    path = UPLOAD_DIR / f"{upload_prefix_for(db)}admin_live_{uuid.uuid4().hex}{extension}"
+    with path.open("wb") as handle:
+        shutil.copyfileobj(photo.file, handle)
+    evidence = models.FieldWorkEvidence(
+        civic_issue_id=issue.id,
+        officer_id=current_user.id,
+        file_path=str(path),
+        content_type=photo.content_type,
+        capture_mode=capture_mode,
+        latitude=latitude,
+        longitude=longitude,
+        note=(note or "").strip() or None,
+        evidence_phase=evidence_phase,
+    )
+    db.add(evidence)
+    db.flush()
+    if evidence_phase == "after":
+        old_status = issue.status
+        issue.status = models.IssueStatus.AWAITING_VERIFICATION.value
+        db.add(models.StatusHistory(
+            civic_issue_id=issue.id,
+            from_status=old_status,
+            to_status=issue.status,
+            changed_by=current_user.name,
+            note=None,
+        ))
+        db.add(models.ActivityRecord(
+            civic_issue_id=issue.id,
+            action="Resolution evidence submitted",
+            previous_value=old_status,
+            new_value=issue.status,
+            actor=current_user.name,
+            reason=(note or "").strip() or "Admin attached work evidence.",
+        ))
+        _sync_complaint_statuses(issue)
+        from ..notifications import notify_issue_citizens
+        notify_issue_citizens(
+            db,
+            issue,
+            kind="resolution_submitted",
+            title="Resolution submitted",
+            message=f"{issue.issue_code} needs your verification.",
+        )
+    from .complaints import _process_pending_citizen_evidence
+    _process_pending_citizen_evidence(db, issue, current_user.name)
+    db.commit()
+    db.refresh(evidence)
+    return evidence
 
 
 @router.patch("/{issue_id}/deadline", response_model=schemas.CivicIssueOut)
@@ -339,14 +652,14 @@ def reopen_issue(
     if payload.assigned_to:
         officer = (
             db.query(models.User)
-            .filter(models.User.role == models.Role.FIELD_OFFICER.value)
+            .filter(models.User.role == models.Role.INTERNAL_STAFF.value)
             .filter(or_(models.User.name == payload.assigned_to, models.User.email == payload.assigned_to))
             .first()
         )
         if officer is None:
-            raise HTTPException(404, "Field worker account not found")
+            raise HTTPException(404, "Internal staff record not found")
         if officer.service_category != issue.category or not officer.is_active:
-            raise HTTPException(400, "Worker must be active and provisioned for this category.")
+            raise HTTPException(400, "Internal staff must be active and assigned to this service category.")
         previous = issue.assigned_to
         issue.assigned_to = officer.name
         issue.assigned_at = datetime.now(timezone.utc)
@@ -396,20 +709,20 @@ def assign_issue(
     issue.department = canonical_department
     assigned_value = (payload.assigned_to or "").strip()
     if not assigned_value:
-        raise HTTPException(400, "A worker account is required for assignment.")
+        raise HTTPException(400, "An internal staff record is required for assignment.")
 
     officer = (
         db.query(models.User)
-        .filter(models.User.role == models.Role.FIELD_OFFICER.value)
+        .filter(models.User.role == models.Role.INTERNAL_STAFF.value)
         .filter(or_(models.User.name == assigned_value, models.User.email == assigned_value))
         .first()
     )
     if officer is None:
-        raise HTTPException(404, "Field worker account not found")
+        raise HTTPException(404, "Internal staff record not found")
     if not officer.is_active:
-        raise HTTPException(400, "This worker account is inactive.")
+        raise HTTPException(400, "This internal staff record is inactive.")
     if officer.service_category != issue.category:
-        raise HTTPException(400, "This worker is not provisioned for the AI-classified issue category.")
+        raise HTTPException(400, "This staff record is not configured for the issue category.")
 
     if officer.name != issue.assigned_to:
         active_count = worker_case_count(db, officer)
@@ -438,14 +751,14 @@ def assign_issue(
     _sync_complaint_statuses(issue)
     if previous_assigned and previous_assigned != officer.name:
         previous = db.query(models.User).filter(
-            models.User.role == models.Role.FIELD_OFFICER.value,
+            models.User.role == models.Role.INTERNAL_STAFF.value,
             or_(models.User.name == previous_assigned, models.User.email == previous_assigned),
         ).first()
         if previous:
             refresh_worker_status(db, previous)
     db.add(models.ActivityRecord(
         civic_issue_id=issue.id,
-        action="Officer reassigned",
+        action="Internal staff assigned",
         previous_value=previous_assigned,
         new_value=officer.name,
         actor=current_user.name,
@@ -466,7 +779,7 @@ def assign_issue(
         issue,
         kind="assignment",
         title="Complaint assigned",
-        message=f"{issue.issue_code} is assigned to a field officer.",
+        message=f"{issue.issue_code} has been assigned to internal staff.",
     )
     db.commit()
     return get_civic_issue(issue_id, db, current_user)
@@ -497,14 +810,32 @@ def decide_completion_evidence(
     )
     if not evidence:
         raise HTTPException(404, "Completion evidence not found")
+    public_message = (payload.public_message or "").strip()
+    if not public_message:
+        raise HTTPException(422, "Add a citizen-facing explanation before deciding completion evidence.")
 
     was_auto_verified = evidence.verification_status == models.CompletionEvidenceStatus.VERIFIED.value
     now = datetime.now(timezone.utc)
     evidence.reviewed_by = current_user.name
     evidence.reviewed_at = now
     evidence.verification_note = (
-        payload.note.strip() if payload.note and payload.note.strip() else None
+        "Government/Admin confirmed this evidence. See the official response for details."
+        if payload.approved
+        else "Government/Admin rejected this evidence. See the official response for details."
     )
+    db.add(models.OfficialResponse(
+        civic_issue_id=issue.id,
+        author=current_user.name,
+        message=public_message,
+    ))
+    db.add(models.ActivityRecord(
+        civic_issue_id=issue.id,
+        action="Completion evidence confirmed" if payload.approved else "Completion evidence rejected",
+        previous_value=evidence.verification_status,
+        new_value=models.CompletionEvidenceStatus.ADMIN_CONFIRMED.value if payload.approved else models.CompletionEvidenceStatus.REJECTED.value,
+        actor=current_user.name,
+        reason=payload.note,
+    ))
 
     if payload.approved:
         evidence.verification_status = models.CompletionEvidenceStatus.ADMIN_CONFIRMED.value
@@ -519,7 +850,7 @@ def decide_completion_evidence(
                     from_status=old_status,
                     to_status=models.IssueStatus.RESOLVED.value,
                     changed_by=current_user.name,
-                    note="Admin confirmed citizen/worker completion evidence.",
+                    note=None,
                 )
             )
         if issue.sla_record:
@@ -540,20 +871,28 @@ def decide_completion_evidence(
                     from_status=old_status,
                     to_status=models.IssueStatus.IN_PROGRESS.value,
                     changed_by=current_user.name,
-                    note="Auto-verification rejected by admin; field work requires review.",
+                    note=None,
                 )
             )
             _sync_complaint_statuses(issue)
 
     if issue.assigned_to:
         worker = db.query(models.User).filter(
-            models.User.role == models.Role.FIELD_OFFICER.value,
+            models.User.role == models.Role.INTERNAL_STAFF.value,
             or_(models.User.name == issue.assigned_to, models.User.email == issue.assigned_to),
         ).first()
         if worker:
             refresh_worker_status(db, worker)
     if issue.status in {models.IssueStatus.RESOLVED.value, models.IssueStatus.REJECTED.value}:
         fill_queue_for_category(db, issue.category)
+    from ..notifications import notify_issue_citizens
+    notify_issue_citizens(
+        db,
+        issue,
+        kind="resolution_evidence_decision",
+        title="Resolution evidence reviewed",
+        message=public_message,
+    )
     db.commit()
     db.refresh(evidence)
     return schemas.CompletionEvidenceResponse(

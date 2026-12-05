@@ -56,7 +56,7 @@ class CitizenClassificationTests(unittest.TestCase):
         selected = "streetlight" if prediction != "streetlight" else "garbage"
         worker = models.User(
             name="Test category worker",
-            role=models.Role.FIELD_OFFICER.value,
+            role=models.Role.INTERNAL_STAFF.value,
             service_category=selected,
             department=department_for_category(selected),
         )

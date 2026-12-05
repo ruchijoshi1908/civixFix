@@ -362,11 +362,30 @@ export default function TrackComplaint() {
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div className="section-kicker">Resolution evidence</div>
-                      <h3 className="text-xl font-bold mt-1">Worker + citizen completion check</h3>
-                      <p className="text-sm text-slate-500 mt-2">A field officer captures a geotagged completion photo. You can optionally capture a fresh after-work photo from the same place so CivicFix can compare the two.</p>
+                      <h3 className="text-xl font-bold mt-1">Government/Admin resolution evidence & verification</h3>
+                      <p className="text-sm text-slate-500 mt-2">Government/Admin uploads completion photos and a resolution report here. You can optionally capture a fresh after-work photo from the same place so CivicFix can compare the two.</p>
                     </div>
                     <span className="tag bg-slate-100 text-slate-600">Photo + GPS</span>
                   </div>
+
+                  {issue.field_work_evidence.length > 0 && (
+                    <div className="mt-4">
+                      <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                        Government/Admin completion evidence ({issue.field_work_evidence.length})
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        {issue.field_work_evidence.map((workPhoto) => (
+                          <div key={workPhoto.id} className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 p-2">
+                            <img src={imageUrl(workPhoto.file_path)} alt="Government/Admin completion evidence" className="w-full h-48 object-cover rounded-lg" />
+                            <div className="mt-2 flex items-center justify-between text-xs text-slate-500 px-1">
+                              <span>{workPhoto.evidence_phase === "before" ? "Before work" : "After completion"}</span>
+                              <time>{new Date(workPhoto.uploaded_at).toLocaleString()}</time>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {issue.completion_evidence.length > 0 ? (
                     <div className="space-y-4 mt-5">
@@ -381,7 +400,7 @@ export default function TrackComplaint() {
                           : evidence.verification_status === "needs_review"
                           ? "Needs admin review"
                           : evidence.verification_status === "pending_worker_evidence"
-                          ? "Waiting for worker completion photo"
+                          ? "Waiting for Government/Admin work photo"
                           : "Evidence rejected";
                         return (
                           <div key={evidence.id} className="rounded-2xl border border-slate-200 overflow-hidden">
@@ -391,8 +410,8 @@ export default function TrackComplaint() {
                             </div>
                             <div className="grid sm:grid-cols-2 gap-3 p-3">
                               <div>
-                                <div className="text-xs font-bold text-slate-600 mb-2">Field officer photo</div>
-                                {worker ? <img src={imageUrl(worker.file_path)} alt="Field officer completion" className="w-full h-48 object-cover rounded-xl" /> : <div className="h-48 rounded-xl bg-slate-50 grid place-items-center text-sm text-slate-400">Waiting for worker evidence</div>}
+                                <div className="text-xs font-bold text-slate-600 mb-2">Government/Admin work photo</div>
+                                {worker ? <img src={imageUrl(worker.file_path)} alt="Government/Admin completion evidence" className="w-full h-48 object-cover rounded-xl" /> : <div className="h-48 rounded-xl bg-slate-50 grid place-items-center text-sm text-slate-400">Waiting for Government/Admin evidence</div>}
                               </div>
                               <div>
                                 <div className="text-xs font-bold text-slate-600 mb-2">Your after-work photo</div>
@@ -409,8 +428,87 @@ export default function TrackComplaint() {
                         );
                       })}
                     </div>
-                  ) : (
-                    <div className="mt-4 rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-400">No after-work confirmation photo has been submitted for this complaint.</div>
+                  ) : issue.field_work_evidence.length === 0 ? (
+                    <div className="mt-4 rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-400">No completion evidence has been submitted for this complaint yet.</div>
+                  ) : null}
+                </div>
+              )}
+
+              {issue && (
+                <div className="citizen-paper-card mt-5">
+                  <div className="section-kicker">Which office is responsible for fixing this?</div>
+                  <div className="grid sm:grid-cols-2 gap-4 mt-3">
+                    <div>
+                      <span className="text-xs text-slate-400 block">Assigned department</span>
+                      <strong>{issue.department ?? "Not assigned"}</strong>
+                    </div>
+                    <div>
+                      <span className="text-xs text-slate-400 block">Responsible local office / organization</span>
+                      <strong>
+                        {issue.responsibility_result?.local_office ??
+                          issue.responsibility_result?.responsible_organization ??
+                          issue.responsibility_result?.authority ??
+                          issue.responsibility_result?.suggested_authority ??
+                          "Not verified"}
+                      </strong>
+                    </div>
+                  </div>
+                  {issue.responsibility_result && (
+                    <>
+                      <p className="text-xs text-slate-500 mt-2">
+                        Department: {issue.responsibility_result.department ?? issue.responsibility_result.suggested_department ?? "Not verified"} · {issue.responsibility_result.verification_status}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-1">
+                        {[issue.responsibility_result.geographic_jurisdiction, issue.responsibility_result.ward, issue.responsibility_result.zone, issue.responsibility_result.service_area]
+                          .filter(Boolean)
+                          .join(" · ") || "Geographic jurisdiction not verified"}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Reported location: {issue.responsibility_result.detected_location?.label ??
+                          (issue.responsibility_result.detected_location?.latitude != null && issue.responsibility_result.detected_location?.longitude != null
+                            ? `${issue.responsibility_result.detected_location.latitude}, ${issue.responsibility_result.detected_location.longitude}`
+                            : "Not supplied")}
+                      </p>
+                      {issue.responsibility_result.local_office && <p className="text-xs text-slate-500 mt-1">Office / subdivision: {issue.responsibility_result.local_office}</p>}
+                      {issue.responsibility_result.official_contact && <p className="text-xs text-slate-600 mt-1"><strong>Verified official channel:</strong> {issue.responsibility_result.official_contact}</p>}
+                      {issue.responsibility_result.authority_coordination && (
+                        <p className="text-xs text-slate-600 mt-1">
+                          <strong>Authority coordination:</strong> {issue.responsibility_result.authority_coordination.status.replaceAll("_", " ")}
+                          {issue.responsibility_result.authority_coordination.simulated ? " (simulated — no external agency contacted)" : ""}
+                        </p>
+                      )}
+                      {issue.responsibility_result.supervising_authority && <p className="text-xs text-slate-500 mt-1">Supervising authority: {issue.responsibility_result.supervising_authority}</p>}
+                      {issue.responsibility_result.official && <p className="text-xs text-slate-500 mt-1">Publicly sourced official: {issue.responsibility_result.official.name ?? "Name unavailable"}{issue.responsibility_result.official.designation ? ` · ${issue.responsibility_result.official.designation}` : ""} · {issue.responsibility_result.official.source}</p>}
+                      <p className="text-xs text-slate-500 mt-1">{issue.responsibility_result.reason}</p>
+                      {issue.responsibility_result.data_source && <p className="text-xs text-slate-500 mt-1">Source: {issue.responsibility_result.data_source}{issue.responsibility_result.last_verified_date ? ` · last checked ${issue.responsibility_result.last_verified_date}` : ""}</p>}
+                      {issue.responsibility_result.source_reference?.map((source, index) => (
+                        <p key={`${source.title ?? source.organization}-${index}`} className="text-xs text-slate-500 mt-1">
+                          {source.used_for_match ? "Evidence: " : "Source consulted (not match evidence): "}
+                          {source.url?.startsWith("https://") ? <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.title ?? source.organization}</a> : source.title ?? source.organization}
+                        </p>
+                      ))}
+                      {(issue.responsibility_result.alternative_authorities ?? []).length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-slate-100 text-xs text-slate-600">
+                          <strong>Alternative possible authorities:</strong>
+                          <ul className="mt-1 list-disc list-inside space-y-0.5">
+                            {issue.responsibility_result.alternative_authorities?.map((alt) => (
+                              <li key={`${alt.organization}-${alt.department}`}>
+                                {alt.short_name || alt.organization} ({alt.department}) — {alt.reason}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {issue.responsibility_result?.simulated && <p className="mt-2 text-xs font-bold text-amber-800">SIMULATED GUEST DEMO RESULT — not an official authority determination.</p>}
+                  {issue.status_history.length > 0 && (
+                    <div className="mt-4 rounded-xl bg-slate-50 p-3">
+                      <span className="text-xs text-slate-400 block">Latest update</span>
+                      <strong>{statusLabel(issue.status_history[issue.status_history.length - 1].to_status)}</strong>
+                      <p className="text-sm text-slate-600 mt-1">{issue.status_history[issue.status_history.length - 1].note ?? t("track.statusChanged")}</p>
+                      <time className="text-xs text-slate-400">{new Date(issue.status_history[issue.status_history.length - 1].changed_at).toLocaleString()}</time>
+                    </div>
                   )}
                 </div>
               )}
@@ -456,6 +554,20 @@ export default function TrackComplaint() {
                   </div>
                 </div>
               )}
+
+              {issue?.official_responses?.length ? (
+                <div className="timeline-card">
+                  <div className="section-kicker">Official response from Government/Admin</div>
+                  <div className="space-y-3 mt-4">
+                    {issue.official_responses.map((response) => (
+                      <article key={response.id} className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-4">
+                        <time className="text-xs text-slate-500">{new Date(response.created_at).toLocaleString()}</time>
+                        <p className="text-sm text-slate-700 mt-2">{response.message}</p>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <aside className="track-side">
@@ -482,12 +594,13 @@ export default function TrackComplaint() {
                   <div className="section-kicker">Resolution submitted</div>
                   <h3 className="font-bold mt-2">Verify the completed work</h3>
                   <p className="text-sm text-slate-500 mt-2">
-                    Review the officer's evidence and timeline before confirming resolution.
+                    Review Government/Admin evidence and the official response before confirming resolution.
                   </p>
+                  {!issue.official_responses?.length && <p className="mt-3 text-sm text-amber-800">Waiting for a citizen-facing explanation from Government/Admin.</p>}
                   <button
                     type="button"
                     className="citizen-primary-btn mt-4 w-full"
-                    disabled={resolutionBusy}
+                    disabled={resolutionBusy || !issue.official_responses?.length}
                     onClick={() => void verifyResolution()}
                   >
                     {resolutionBusy ? "Processing..." : "Verify resolution"}

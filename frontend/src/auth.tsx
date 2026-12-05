@@ -12,7 +12,6 @@ type Value={
   requestCitizenOtp:(payload:{phone:string;name?:string;email?:string;language?:string})=>Promise<CitizenOtpRequestResponse>;
   verifyCitizenOtp:(phone:string,otp:string)=>Promise<AuthUser>;
   startDemo:(role:DemoRole)=>Promise<AuthUser>;
-  switchDemoRole:(role:DemoRole)=>Promise<AuthUser>;
   logout:()=>void;
 };
 const Context=createContext<Value|null>(null);
@@ -29,12 +28,11 @@ export function AuthProvider({children}:{children:ReactNode}){
   },[]);
   const value=useMemo<Value>(()=>({
     user,loading,demo,
-    async login(email,password,expectedRole){const result=await api.login(email,password);if(expectedRole&&result.user.role!==expectedRole){const roleName=expectedRole==="field_officer"?"field officer":expectedRole;throw new Error(`This account does not have ${roleName} access.`);}save(result.user,result.access_token,Boolean(result.demo_mode));setUser(result.user);setDemo(Boolean(result.demo_mode));return result.user;},
+    async login(email,password,expectedRole){const result=await api.login(email,password);if(expectedRole&&result.user.role!==expectedRole){throw new Error(`This account does not have ${expectedRole} access.`);}save(result.user,result.access_token,Boolean(result.demo_mode));setUser(result.user);setDemo(Boolean(result.demo_mode));return result.user;},
     async register(payload){const result=await api.register(payload);save(result.user,result.access_token,Boolean(result.demo_mode));setUser(result.user);setDemo(Boolean(result.demo_mode));return result.user;},
     requestCitizenOtp(payload){return api.requestCitizenOtp(payload);},
     async verifyCitizenOtp(phone,otp){const result=await api.verifyCitizenOtp(phone,otp);save(result.user,result.access_token,Boolean(result.demo_mode));setUser(result.user);setDemo(Boolean(result.demo_mode));return result.user;},
     async startDemo(role){const result=await api.startDemo(role);save(result.user,result.access_token,true);setUser(result.user);setDemo(true);return result.user;},
-    async switchDemoRole(role){const result=await api.switchDemoRole(role);save(result.user,result.access_token,true);setUser(result.user);setDemo(true);return result.user;},
     logout(){localStorage.removeItem("civicfix_token");localStorage.removeItem("civicfix_user");localStorage.removeItem("civicfix_demo");setUser(null);setDemo(false);},
   }),[user,loading,demo]);
   return <Context.Provider value={value}>{children}</Context.Provider>;

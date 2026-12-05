@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -81,7 +81,7 @@ class AuthResponse(BaseModel):
 
 
 class DemoSessionRequest(BaseModel):
-    role: Literal["citizen", "admin", "field_officer"] = "citizen"
+    role: Literal["citizen", "admin"] = "citizen"
 
 
 class ComplaintCreate(BaseModel):
@@ -106,6 +106,53 @@ class ComplaintClassificationRequest(BaseModel):
         if len(value) < 8:
             raise ValueError("Please describe the issue in at least 8 characters.")
         return value
+
+
+class ResponsibilityAssessmentRequest(BaseModel):
+    category: str
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location: Optional[str] = None
+    description: Optional[str] = None
+    infrastructure_type: Optional[str] = None
+    live_research: bool = False
+
+
+class ResponsibilityDecisionRequest(BaseModel):
+    decision: Literal["confirm", "override"]
+    authority: str
+    department: str
+    reason: str
+    source: str
+    jurisdiction: Optional[str] = None
+    service_area: Optional[str] = None
+    local_office: Optional[str] = None
+    supervising_authority: Optional[str] = None
+    official_contact: Optional[str] = None
+    source_url: Optional[str] = None
+    last_verified_date: Optional[date] = None
+    coordination_status: Optional[Literal["not_contacted", "contacted", "notified", "assigned"]] = None
+    coordination_note: Optional[str] = None
+
+    @field_validator("authority", "department", "reason", "source")
+    @classmethod
+    def validate_decision_text(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Authority, department, and reason are required.")
+        if len(value) > 500:
+            raise ValueError("Decision fields must be 500 characters or fewer.")
+        return value
+
+    @field_validator("jurisdiction", "service_area", "local_office", "supervising_authority", "official_contact", "source_url", "coordination_note")
+    @classmethod
+    def clean_optional_decision_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        if len(value) > 500:
+            raise ValueError("Decision fields must be 500 characters or fewer.")
+        return value or None
 
 
 class ComplaintClassificationOut(BaseModel):
@@ -203,7 +250,7 @@ class FieldWorkEvidenceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     civic_issue_id: int
-    officer_id: int
+    officer_id: Optional[int]
     file_path: str
     content_type: Optional[str]
     capture_mode: str = "live_camera"
@@ -240,6 +287,7 @@ class CompletionEvidenceOut(BaseModel):
 class CompletionEvidenceDecision(BaseModel):
     approved: bool
     note: Optional[str] = None
+    public_message: Optional[str] = None
 
     @field_validator("note")
     @classmethod
@@ -249,6 +297,16 @@ class CompletionEvidenceDecision(BaseModel):
         value = value.strip()
         if len(value) > 500:
             raise ValueError("Decision note must be 500 characters or fewer.")
+        return value or None
+
+    @field_validator("public_message")
+    @classmethod
+    def validate_public_message(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        if len(value) > 2000:
+            raise ValueError("Citizen-facing updates must be 2000 characters or fewer.")
         return value or None
 
 
@@ -262,6 +320,7 @@ class ComplaintOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     complaint_code: str
+    title: Optional[str] = None
     raw_text: str
     citizen_name: Optional[str] = None
     citizen_email: Optional[str] = None
@@ -278,12 +337,20 @@ class ComplaintOut(BaseModel):
     ai_reviewed_by: Optional[str] = None
     ai_reviewed_at: Optional[datetime] = None
     category_correction: Optional[str] = None
+    is_simulated: bool = False
     location_text_raw: Optional[str]
     location_confidence: Optional[float] = None
     latitude: Optional[float]
     longitude: Optional[float]
     status: str
     civic_issue_id: Optional[int]
+    civic_issue_status: Optional[str] = None
+    responsible_authority: Optional[str] = None
+    responsible_department: Optional[str] = None
+    responsibility_verification_status: Optional[str] = None
+    responsibility_simulated: bool = False
+    latest_update: Optional[str] = None
+    latest_update_at: Optional[datetime] = None
     created_at: datetime
     attachments: List[AttachmentOut] = []
     review: Optional[WorkReviewOut] = None
@@ -293,38 +360,46 @@ class ComplaintOut(BaseModel):
     def model_validate(cls, obj, *args, **kwargs):
         if obj is not None and hasattr(obj, "citizen"):
             citizen = getattr(obj, "citizen", None)
-            if citizen is not None:
-                data = {
-                    "id": obj.id,
-                    "complaint_code": obj.complaint_code,
-                    "raw_text": obj.raw_text,
-                    "citizen_name": citizen.name,
-                    "citizen_email": citizen.email,
-                    "citizen_phone": citizen.phone,
-                    "category": obj.category,
-                    "category_confidence": obj.category_confidence,
-                    "category_terms": obj.category_terms or [],
-                    "severity_hint": obj.severity_hint,
-                    "ai_predicted_category": getattr(obj, "ai_predicted_category", None),
-                    "ai_category_confidence": getattr(obj, "ai_category_confidence", None),
-                    "ai_category_terms": getattr(obj, "ai_category_terms", []) or [],
-                    "ai_review_status": getattr(obj, "ai_review_status", None),
-                    "ai_review_note": getattr(obj, "ai_review_note", None),
-                    "ai_reviewed_by": getattr(obj, "ai_reviewed_by", None),
-                    "ai_reviewed_at": getattr(obj, "ai_reviewed_at", None),
-                    "category_correction": getattr(obj, "category_correction", None),
-                    "location_text_raw": obj.location_text_raw,
-                    "location_confidence": obj.location_confidence,
-                    "latitude": obj.latitude,
-                    "longitude": obj.longitude,
-                    "status": obj.status,
-                    "civic_issue_id": obj.civic_issue_id,
-                    "created_at": obj.created_at,
-                    "attachments": getattr(obj, "attachments", []) or [],
-                    "review": getattr(obj, "work_review", None),
-                    "completion_evidence": getattr(obj, "completion_evidence", []) or [],
-                }
-                return super().model_validate(data, *args, **kwargs)
+            data = {
+                "id": obj.id,
+                "complaint_code": obj.complaint_code,
+                "title": getattr(obj, "title", None),
+                "raw_text": obj.raw_text,
+                "citizen_name": citizen.name if citizen is not None else None,
+                "citizen_email": citizen.email if citizen is not None else None,
+                "citizen_phone": citizen.phone if citizen is not None else None,
+                "category": obj.category,
+                "category_confidence": obj.category_confidence,
+                "category_terms": obj.category_terms or [],
+                "severity_hint": obj.severity_hint,
+                "ai_predicted_category": getattr(obj, "ai_predicted_category", None),
+                "ai_category_confidence": getattr(obj, "ai_category_confidence", None),
+                "ai_category_terms": getattr(obj, "ai_category_terms", []) or [],
+                "ai_review_status": getattr(obj, "ai_review_status", None),
+                "ai_review_note": getattr(obj, "ai_review_note", None),
+                "ai_reviewed_by": getattr(obj, "ai_reviewed_by", None),
+                "ai_reviewed_at": getattr(obj, "ai_reviewed_at", None),
+                "category_correction": getattr(obj, "category_correction", None),
+                "is_simulated": bool(getattr(obj, "is_simulated", False)),
+                "location_text_raw": obj.location_text_raw,
+                "location_confidence": obj.location_confidence,
+                "latitude": obj.latitude,
+                "longitude": obj.longitude,
+                "status": obj.status,
+                "civic_issue_id": obj.civic_issue_id,
+                "civic_issue_status": getattr(obj, "civic_issue_status", None),
+                "responsible_authority": getattr(obj, "responsible_authority", None),
+                "responsible_department": getattr(obj, "responsible_department", None),
+                "responsibility_verification_status": getattr(obj, "responsibility_verification_status", None),
+                "responsibility_simulated": bool(getattr(obj, "responsibility_simulated", False)),
+                "latest_update": getattr(obj, "latest_update", None),
+                "latest_update_at": getattr(obj, "latest_update_at", None),
+                "created_at": obj.created_at,
+                "attachments": getattr(obj, "attachments", []) or [],
+                "review": getattr(obj, "work_review", None),
+                "completion_evidence": getattr(obj, "completion_evidence", []) or [],
+            }
+            return super().model_validate(data, *args, **kwargs)
         return super().model_validate(obj, *args, **kwargs)
 
 
@@ -351,6 +426,7 @@ class ComplaintSubmitResponse(BaseModel):
     assigned_to: Optional[str] = None
     assignment_source: Optional[str] = None
     assignment_note: Optional[str] = None
+    responsibility_result: Optional[dict] = None
 
 
 class StatusHistoryOut(BaseModel):
@@ -397,6 +473,44 @@ class ActivityRecordOut(BaseModel):
     created_at: datetime
 
 
+class OfficialResponseCreate(BaseModel):
+    message: str
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("An official response is required.")
+        if len(value) > 2000:
+            raise ValueError("Official responses must be 2000 characters or fewer.")
+        return value
+
+
+class OfficialResponseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    author: str
+    message: str
+    created_at: datetime
+
+
+class ResponsibilityDecisionAuditOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    actor_id: Optional[int]
+    actor: str
+    decision: str
+    previous_authority: Optional[str]
+    authority: str
+    previous_department: Optional[str]
+    department: str
+    reason: str
+    previous_result: Optional[dict] = None
+    new_result: Optional[dict] = None
+    created_at: datetime
+
+
 class CivicIssueOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -416,6 +530,7 @@ class CivicIssueOut(BaseModel):
     assignment_source: Optional[str] = None
     assignment_note: Optional[str] = None
     complaint_count: int
+    is_simulated: bool = False
     community_support_count: int = 0
     created_at: datetime
     updated_at: datetime
@@ -429,6 +544,9 @@ class CivicIssueOut(BaseModel):
     escalated_at: Optional[datetime] = None
     escalation_reason: Optional[str] = None
     activity_records: List[ActivityRecordOut] = []
+    official_responses: List[OfficialResponseOut] = []
+    responsibility_result: Optional[dict] = None
+    responsibility_audit: List[ResponsibilityDecisionAuditOut] = []
 
 
 class CivicIssueSummary(BaseModel):
@@ -443,10 +561,12 @@ class CivicIssueSummary(BaseModel):
     priority_score: int
     priority_band: str
     status: str
+    is_simulated: bool = False
     department: Optional[str]
     assigned_to: Optional[str] = None
     assignment_source: Optional[str] = None
     assignment_note: Optional[str] = None
+    responsibility_result: Optional[dict] = None
     complaint_count: int
     community_support_count: int = 0
     created_at: datetime
@@ -457,6 +577,7 @@ class StatusUpdate(BaseModel):
     status: str
     changed_by: Optional[str] = "Admin"
     note: Optional[str] = None
+    public_message: Optional[str] = None
 
 
 class DeadlineUpdate(BaseModel):
@@ -538,14 +659,3 @@ class WorkerRosterOut(BaseModel):
     active_cases: int
     queued_cases: int
     current_issue_codes: list[str] = []
-
-
-class WorkerOverviewOut(BaseModel):
-    worker: WorkerRosterOut
-    category: str
-    department: str
-    max_active_cases: int
-    category_open_cases: int
-    category_active_cases: int
-    category_resolved_cases: int
-    sibling_workers: list[WorkerRosterOut] = []

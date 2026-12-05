@@ -7,6 +7,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import PageFrame from "../components/common/PageFrame";
+import LocationPicker from "../components/map/LocationPicker";
 import { useAuth } from "../auth";
 import { useLanguage, SPEECH_LOCALES } from "../i18n";
 import { api } from "../api";
@@ -14,6 +15,7 @@ import { CATEGORY_LABELS, type IssueCategory } from "../types";
 import type {
   ComplaintClassification,
   ComplaintSubmitResponse,
+  ResponsibilityResult,
 } from "../types";
 
 const MAX_IMAGE_SIZE = 8 * 1024 * 1024;
@@ -114,6 +116,7 @@ function Result({
 
   const historical =
     result.historical_context;
+  const responsibility = result.responsibility_result;
 
   const category = categoryLabel(
     result.complaint.category,
@@ -157,6 +160,7 @@ function Result({
           </div>
 
           <div className="result-quote">
+            {result.complaint.title && <div className="font-bold text-slate-900 mb-1">{result.complaint.title}</div>}
             {result.complaint.raw_text}
           </div>
 
@@ -190,6 +194,61 @@ function Result({
                 </small>
               )}
             </div>
+
+            {responsibility && (
+              <div className="plain-card mt-4">
+                <div className="section-kicker">Civic Responsibility Intelligence</div>
+                <h3 className="font-semibold mt-2">Which office is responsible for fixing this?</h3>
+                <div className="mt-2 text-sm font-semibold">
+                  {responsibility.simulated ? "SIMULATED DEMO RESULT · " : ""}
+                  {responsibility.verification_status}
+                </div>
+                <p className="mt-2 text-sm">
+                  <strong>{responsibility.local_office ?? responsibility.responsible_organization ?? responsibility.authority ?? responsibility.suggested_authority ?? "Responsible office not verified"}</strong>
+                  {responsibility.department ?? responsibility.suggested_department ? ` · ${responsibility.department ?? responsibility.suggested_department}` : ""}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {[responsibility.geographic_jurisdiction, responsibility.ward, responsibility.zone, responsibility.service_area]
+                    .filter(Boolean)
+                    .join(" · ") || "Geographic jurisdiction not verified"}
+                </p>
+                {responsibility.official_contact && (
+                  <p className="mt-1 text-xs text-slate-600">
+                    <strong>Official grievance channel:</strong> {responsibility.official_contact}
+                  </p>
+                )}
+                <p className="mt-1 text-xs text-slate-500">{responsibility.reason}</p>
+                {responsibility.last_verified_date && <p className="mt-1 text-xs text-slate-500">Last checked: {responsibility.last_verified_date}</p>}
+                {responsibility.official && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    Publicly sourced official: {responsibility.official.name ?? "Name unavailable"}
+                    {responsibility.official.designation ? ` · ${responsibility.official.designation}` : ""}
+                    {" · "}{responsibility.official.source}
+                  </p>
+                )}
+                {responsibility.source_reference?.map((source, index) => (
+                  <p key={`${source.title ?? source.organization}-${index}`} className="mt-1 text-xs text-slate-500">
+                    {source.used_for_match ? "Evidence: " : "Source consulted (not match evidence): "}
+                    {source.url?.startsWith("https://") ? <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.title ?? source.organization}</a> : source.title ?? source.organization}
+                  </p>
+                ))}
+                {(responsibility.alternative_authorities ?? []).length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-slate-200 text-xs text-slate-600">
+                    <strong>Alternative possible authorities:</strong>
+                    <ul className="mt-1 list-disc list-inside space-y-0.5">
+                      {responsibility.alternative_authorities?.map((alt) => (
+                        <li key={`${alt.organization}-${alt.department}`}>
+                          {alt.short_name || alt.organization} ({alt.department}) — {alt.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {responsibility.manual_review_required && (
+                  <p className="mt-2 text-xs font-semibold text-amber-800">An administrator must review and confirm this recommendation.</p>
+                )}
+              </div>
+            )}
 
             <div>
               <span>{t("result.case")}</span>
@@ -390,6 +449,7 @@ export default function ReportIssue() {
     categoryLabel,
   } = useLanguage();
 
+  const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [image, setImage] =
     useState<File | null>(null);
@@ -439,6 +499,8 @@ export default function ReportIssue() {
     }>
   >([]);
   const [probableDuplicate, setProbableDuplicate] = useState(false);
+  const [responsibilityAssessment, setResponsibilityAssessment] = useState<ResponsibilityResult | null>(null);
+  const [assessingResponsibility, setAssessingResponsibility] = useState(false);
 
   const categoryOptions: IssueCategory[] = [
     "pothole",
@@ -536,6 +598,7 @@ export default function ReportIssue() {
           position.coords.longitude,
         );
         setManualLocation("");
+        setResponsibilityAssessment(null);
         setLocationAccuracy(
           position.coords.accuracy,
         );
@@ -554,6 +617,43 @@ export default function ReportIssue() {
         maximumAge: 0,
       },
     );
+  };
+
+  const selectMapLocation = (coordinates: { latitude: number; longitude: number }, label = "Selected map pin") => {
+    setLatitude(coordinates.latitude);
+    setLongitude(coordinates.longitude);
+    setManualLocation(label);
+    setLocationAccuracy(null);
+    setResponsibilityAssessment(null);
+    setDuplicateSuggestions([]);
+    setProbableDuplicate(false);
+    setError("");
+  };
+
+  const checkResponsibility = async () => {
+    setAssessingResponsibility(true);
+    setError("");
+    try {
+      let category = selectedCategory || categorySuggestion?.category;
+      if (!category) {
+        const classification = await api.classifyComplaint(text.trim(), language);
+        setCategorySuggestion(classification);
+        setSelectedCategory(classification.category);
+        category = classification.category;
+      }
+      const result = await api.assessResponsibility({
+        category,
+        latitude,
+        longitude,
+        location: manualLocation.trim() || undefined,
+        description: `${title.trim()} ${text.trim()}`.trim() || undefined,
+      });
+      setResponsibilityAssessment(result);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to assess civic responsibility.");
+    } finally {
+      setAssessingResponsibility(false);
+    }
   };
 
   const toggleVoice = () => {
@@ -889,6 +989,7 @@ export default function ReportIssue() {
     try {
       const response =
         await api.submitComplaint({
+          title: title.trim() || undefined,
           raw_text: text.trim(),
           language,
           selected_category: selectedCategory || undefined,
@@ -928,6 +1029,7 @@ export default function ReportIssue() {
 
   const reset = () => {
     setResult(null);
+    setTitle("");
     setText("");
     clearImage();
     setError("");
@@ -1015,6 +1117,19 @@ export default function ReportIssue() {
             <div className="citizen-paper-card report-form-card">
               <div id="step-describe" className="report-stage-anchor">
               <div className="field-block">
+                <label className="field-title" htmlFor="complaint-title">
+                  Complaint title <span className="text-xs font-normal text-slate-400">short summary</span>
+                </label>
+                <input
+                  id="complaint-title"
+                  type="text"
+                  maxLength={160}
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  className="input-ui mb-4"
+                  placeholder="Example: Deep pothole near Indiranagar 100 Feet Road"
+                />
+
                 <label className="field-title">
                   {t("report.problem")}
                 </label>
@@ -1270,7 +1385,7 @@ export default function ReportIssue() {
                 </div>
 
                 <p className="field-help">
-                  Share your current location or enter a nearby place name.
+                  Share GPS location, click the map to place a pin, or enter a nearby place name. If location permission is denied, use the map below.
                 </p>
 
                 <button
@@ -1310,12 +1425,84 @@ export default function ReportIssue() {
                     setLatitude(undefined);
                     setLongitude(undefined);
                     setLocationAccuracy(null);
+                    setResponsibilityAssessment(null);
                     setDuplicateSuggestions([]);
                     setProbableDuplicate(false);
                   }}
                   placeholder="Street, landmark, neighborhood, or nearby address"
                   autoComplete="street-address"
                 />
+
+                <LocationPicker
+                  coordinates={latitude !== undefined && longitude !== undefined ? { latitude, longitude } : undefined}
+                  onSelect={(coordinates) => selectMapLocation(coordinates)}
+                />
+                <div className="flex flex-wrap gap-2 mt-3">
+                  {demo && (
+                    <button
+                      type="button"
+                      className="citizen-outline-btn"
+                      onClick={() => selectMapLocation(
+                        { latitude: 12.9716, longitude: 77.5946 },
+                        "Simulated Bengaluru sample location (demo only)",
+                      )}
+                    >
+                      Use simulated Bengaluru demo location
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="citizen-outline-btn"
+                    onClick={() => void checkResponsibility()}
+                    disabled={assessingResponsibility || text.trim().length < 8}
+                  >
+                    {assessingResponsibility ? "Checking…" : "Check likely responsible authority"}
+                  </button>
+                </div>
+                {responsibilityAssessment && (
+                  <div className={`mt-3 rounded-xl border p-3 text-sm ${responsibilityAssessment.misrouting_warning ? "border-amber-200 bg-amber-50 text-amber-950" : "border-emerald-100 bg-emerald-50 text-emerald-950"}`} role="status">
+                    <span className="block font-semibold">Which office is responsible for fixing this?</span>
+                    <strong>
+                      {responsibilityAssessment.simulated ? "SIMULATED DEMO · " : ""}
+                      {responsibilityAssessment.verification_status}
+                    </strong>
+                    <p className="mt-1">
+                      <strong>{responsibilityAssessment.local_office ?? responsibilityAssessment.responsible_organization ?? responsibilityAssessment.suggested_authority ?? "Responsible office not verified"}</strong>
+                      {responsibilityAssessment.department ?? responsibilityAssessment.suggested_department ? ` · ${responsibilityAssessment.department ?? responsibilityAssessment.suggested_department}` : ""}
+                    </p>
+                    <p className="mt-1 text-xs">
+                      {[responsibilityAssessment.geographic_jurisdiction, responsibilityAssessment.ward, responsibilityAssessment.zone, responsibilityAssessment.service_area]
+                        .filter(Boolean)
+                        .join(" · ") || "Geographic jurisdiction not verified"}
+                    </p>
+                    {responsibilityAssessment.official_contact && (
+                      <p className="mt-1 text-xs">
+                        <strong>Official channel:</strong> {responsibilityAssessment.official_contact}
+                      </p>
+                    )}
+                    <p className="mt-1 text-xs">{responsibilityAssessment.reason}</p>
+                    {responsibilityAssessment.source_reference?.map((source, index) => (
+                      <p key={`${source.title ?? source.organization}-${index}`} className="mt-1 text-xs">
+                        {source.used_for_match ? "Evidence: " : "Source consulted (not match evidence): "}
+                        {source.url?.startsWith("https://") ? <a href={source.url} target="_blank" rel="noreferrer" className="underline">{source.title ?? source.organization}</a> : source.title ?? source.organization}
+                      </p>
+                    ))}
+                    {(responsibilityAssessment.alternative_authorities ?? []).length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-black/10 text-xs">
+                        <strong>Alternative possible authorities:</strong>
+                        <ul className="mt-1 list-disc list-inside space-y-0.5">
+                          {responsibilityAssessment.alternative_authorities?.map((alt) => (
+                            <li key={`${alt.organization}-${alt.department}`}>
+                              {alt.short_name || alt.organization} ({alt.department})
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {responsibilityAssessment.manual_review_required && <p className="mt-2 text-xs font-semibold">This is not a confirmed responsibility; administrator review is required.</p>}
+                    {responsibilityAssessment.misrouting_warning && <p className="mt-2 font-semibold">Possible department mismatch. The report can still be submitted for review.</p>}
+                  </div>
+                )}
 
                 {locationCaptured && (
                   <div className="location-readout">

@@ -201,6 +201,7 @@ def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
     if (
         not user
         or not user.is_active
+        or user.role not in {models.Role.CITIZEN.value, models.Role.ADMIN.value}
         or not verify_password(payload.password, user.password_hash)
     ):
         raise HTTPException(

@@ -11,13 +11,12 @@ from .database import (
 )
 from .security import create_access_token
 from .seed import seed_if_empty
-from .worker_provisioning import ADMIN_ACCOUNTS, WORKER_ACCOUNTS, provision_accounts
+from .worker_provisioning import ADMIN_ACCOUNTS, INTERNAL_STAFF_RECORDS, provision_accounts
 
 DEMO_CITIZEN_EMAIL = "demo.citizen@civicfix.demo"
 DEMO_ROLES = {
     models.Role.CITIZEN.value: DEMO_CITIZEN_EMAIL,
     models.Role.ADMIN.value: ADMIN_ACCOUNTS[0].email,
-    models.Role.FIELD_OFFICER.value: WORKER_ACCOUNTS[0].email,
 }
 
 
@@ -44,17 +43,27 @@ def _ensure_demo_personas(db: Session) -> None:
             db.query(models.Complaint)
             .filter(
                 models.Complaint.raw_text
-                == "Large pothole near Gate 2, several bikes almost fell."
+                == "Large pothole near Indiranagar 100 Feet Road junction, several two-wheelers nearly skidded."
+            )
+            .first()
+        )
+        resolved_sample = (
+            db.query(models.Complaint)
+            .filter(
+                models.Complaint.raw_text
+                == "Footpath tiles near Banashankari 2nd Stage park are broken and uneven, tripping hazard for elderly pedestrians."
             )
             .first()
         )
         officer = (
             db.query(models.User)
-            .filter(models.User.email == WORKER_ACCOUNTS[0].email)
+            .filter(models.User.email == INTERNAL_STAFF_RECORDS[0].email)
             .first()
         )
         if sample:
             sample.citizen_id = citizen.id
+        if resolved_sample:
+            resolved_sample.citizen_id = citizen.id
         if sample and sample.civic_issue and officer:
             issue = sample.civic_issue
             if issue.status in {
@@ -66,7 +75,7 @@ def _ensure_demo_personas(db: Session) -> None:
                 issue.assigned_to = officer.name
                 issue.assigned_at = issue.created_at
                 issue.assignment_source = "Demo sample assignment"
-                issue.assignment_note = "Fictional demo case assigned to the demo field officer."
+                issue.assignment_note = "Fictional Bengaluru demo case assigned to internal staff."
                 for complaint in issue.complaints:
                     complaint.status = models.ComplaintStatus.ASSIGNED.value
                 if previous_status != models.IssueStatus.ASSIGNED.value:
@@ -75,8 +84,8 @@ def _ensure_demo_personas(db: Session) -> None:
                             civic_issue_id=issue.id,
                             from_status=previous_status,
                             to_status=models.IssueStatus.ASSIGNED.value,
-                            changed_by="Demo Authority",
-                            note="Fictional demo case assigned to the field officer.",
+                            changed_by="Government/Admin",
+                            note="Fictional Bengaluru demo case assigned by Government/Admin.",
                         )
                     )
 
@@ -88,9 +97,18 @@ def initialize_guest_demo() -> None:
     db = GuestDemoSessionLocal()
     db.info["scope"] = "guest_demo"
     try:
-        seed_if_empty(db)
-        _ensure_demo_personas(db)
-        db.commit()
+        # Refresh legacy non-Bengaluru demo seed data if present in the guest DB.
+        legacy_location = (
+            db.query(models.Location)
+            .filter(models.Location.name == "Gate 2, City Engineering College")
+            .first()
+        )
+        if legacy_location is not None:
+            reset_guest_demo(db)
+        else:
+            seed_if_empty(db)
+            _ensure_demo_personas(db)
+            db.commit()
     finally:
         db.close()
 
@@ -100,7 +118,7 @@ def create_demo_session(db: Session, role: str):
     if not email:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Choose citizen, admin, or field_officer for the demo role.",
+            detail="Choose citizen or admin for the demo role.",
         )
     user = (
         db.query(models.User)

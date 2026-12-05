@@ -76,10 +76,10 @@ If both workers are at capacity, the issue stays `OPEN` and remains in that cate
 
 ## Production checklist
 
-- Rotate every demo password in `CIVICFIX_LOGIN_CREDENTIALS.txt`.
+- Replace demo Admin credentials with controlled production credentials; internal staff records must not receive sign-in accounts.
 - Replace the generated `AUTH_SECRET` with a controlled production secret.
 - Configure real OTP/Twilio credentials.
 - Configure persistent/object storage for evidence images.
 - Set the exact Vercel frontend URL in `CORS_ORIGINS`.
-- Review worker capacity before launch.
+- Review internal staff roster and assignment capacity before launch.
 - Do not commit `.env` or the credential file.

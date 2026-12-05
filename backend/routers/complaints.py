@@ -21,6 +21,7 @@ from ..ai.duplicate import find_duplicates
 from ..security import get_current_user, require_roles
 from ..worker_routing import fill_queue_for_category, refresh_worker_status
 from ..department_mapping import department_for_category
+from ..responsibility import assess_responsibility, responsibility_matches_department
 
 router = APIRouter(prefix="/complaints", tags=["complaints"])
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/jpg"}
@@ -99,6 +100,36 @@ def duplicate_suggestions(
     }
 
 
+@router.post("/responsibility-assessment")
+def responsibility_assessment(
+    payload: schemas.ResponsibilityAssessmentRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_roles(models.Role.CITIZEN.value)),
+):
+    if payload.category not in {category.value for category in models.IssueCategory}:
+        raise HTTPException(422, "Choose a supported civic issue category.")
+    try:
+        result = assess_responsibility(
+            payload.latitude,
+            payload.longitude,
+            payload.category,
+            payload.location,
+            demo=db.info.get("scope") == "guest_demo",
+            description=payload.description,
+            infrastructure_type=payload.infrastructure_type,
+            live_research=payload.live_research,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    result["misrouting_warning"] = bool(
+        result.get("suggested_department")
+        and not responsibility_matches_department(
+            result, department_for_category(payload.category)
+        )
+    )
+    return result
+
+
 def _save_upload(file: UploadFile, prefix: str = "") -> str:
     ext = Path(file.filename or "").suffix.lower() or ".jpg"
     if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
@@ -143,46 +174,6 @@ def _sync_issue_complaints(issue: models.CivicIssue) -> None:
         complaint.status = mapped
 
 
-def _mark_issue_resolved(
-    db: Session,
-    issue: models.CivicIssue,
-    changed_by: str,
-    note: str,
-) -> None:
-    from datetime import datetime, timezone
-
-    if issue.status != models.IssueStatus.RESOLVED.value:
-        old_status = issue.status
-        issue.status = models.IssueStatus.RESOLVED.value
-        complaint.status = models.ComplaintStatus.RESOLVED.value
-        issue.resolved_at = datetime.now(timezone.utc)
-        db.add(
-            models.StatusHistory(
-                civic_issue_id=issue.id,
-                from_status=old_status,
-                to_status=models.IssueStatus.RESOLVED.value,
-                changed_by=changed_by,
-                note=note,
-            )
-        )
-    elif issue.resolved_at is None:
-        issue.resolved_at = datetime.now(timezone.utc)
-
-    if issue.sla_record:
-        from .. import sla_utils
-        sla_utils.mark_resolved(issue.sla_record)
-
-    _sync_issue_complaints(issue)
-    if issue.assigned_to:
-        worker = db.query(models.User).filter(
-            models.User.role == models.Role.FIELD_OFFICER.value,
-            models.User.name == issue.assigned_to,
-        ).first()
-        if worker:
-            refresh_worker_status(db, worker)
-    fill_queue_for_category(db, issue.category)
-
-
 def _best_worker_evidence_match(
     db: Session,
     issue: models.CivicIssue,
@@ -192,7 +183,10 @@ def _best_worker_evidence_match(
 ):
     evidences = (
         db.query(models.FieldWorkEvidence)
-        .filter(models.FieldWorkEvidence.civic_issue_id == issue.id)
+        .filter(
+            models.FieldWorkEvidence.civic_issue_id == issue.id,
+            models.FieldWorkEvidence.evidence_phase == "after",
+        )
         .order_by(models.FieldWorkEvidence.uploaded_at.desc())
         .all()
     )
@@ -242,7 +236,7 @@ def _process_pending_citizen_evidence(
         )
         if best is None:
             evidence.verification_status = models.CompletionEvidenceStatus.PENDING_WORKER_EVIDENCE.value
-            evidence.verification_note = "Waiting for field-officer completion evidence."
+            evidence.verification_note = "Waiting for Government/Admin work evidence."
             continue
 
         _, worker, match = best
@@ -255,12 +249,25 @@ def _process_pending_citizen_evidence(
         evidence.verification_note = match.note
 
         if match.status == models.CompletionEvidenceStatus.VERIFIED.value:
-            _mark_issue_resolved(
-                db,
-                issue,
-                changed_by,
-                "Resolution auto-confirmed by matched worker and citizen completion evidence.",
-            )
+            if issue.status != models.IssueStatus.AWAITING_VERIFICATION.value:
+                old_status = issue.status
+                issue.status = models.IssueStatus.AWAITING_VERIFICATION.value
+                db.add(models.StatusHistory(
+                    civic_issue_id=issue.id,
+                    from_status=old_status,
+                    to_status=issue.status,
+                    changed_by=changed_by,
+                    note=None,
+                ))
+                db.add(models.ActivityRecord(
+                    civic_issue_id=issue.id,
+                    action="Completion evidence matched",
+                    previous_value=old_status,
+                    new_value=issue.status,
+                    actor=changed_by,
+                    reason="Evidence match is ready for Government/Admin review.",
+                ))
+                _sync_issue_complaints(issue)
 
 
 def _load_complaint_for_response(db: Session, complaint_id: int):
@@ -271,6 +278,8 @@ def _load_complaint_for_response(db: Session, complaint_id: int):
             joinedload(models.Complaint.citizen),
             joinedload(models.Complaint.work_review),
             joinedload(models.Complaint.completion_evidence),
+            joinedload(models.Complaint.civic_issue).joinedload(models.CivicIssue.official_responses),
+            joinedload(models.Complaint.civic_issue).joinedload(models.CivicIssue.status_history),
         )
         .filter(models.Complaint.id == complaint_id)
         .first()
@@ -280,6 +289,7 @@ def _load_complaint_for_response(db: Session, complaint_id: int):
 @router.post("", response_model=schemas.ComplaintSubmitResponse)
 def create_complaint(
     raw_text: str = Form(...),
+    title: Optional[str] = Form(None),
     language: Optional[str] = Form(None),
     selected_category: Optional[str] = Form(None),
     citizen_name: Optional[str] = Form(None),
@@ -294,7 +304,28 @@ def create_complaint(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(require_roles(models.Role.CITIZEN.value)),
 ):
+    # Direct unit callers do not run FastAPI's form dependency resolution.
+    # Normalize FastAPI Form/File wrappers to their configured defaults.
+    def _form_default(value):
+        if type(value).__module__ == "fastapi.params" and hasattr(value, "default"):
+            return value.default
+        return value
+
+    title = _form_default(title)
+    language = _form_default(language)
+    selected_category = _form_default(selected_category)
+    citizen_name = _form_default(citizen_name)
+    citizen_phone = _form_default(citizen_phone)
+    latitude = _form_default(latitude)
+    longitude = _form_default(longitude)
+    location_text = _form_default(location_text)
+    photo_latitude = _form_default(photo_latitude)
+    photo_longitude = _form_default(photo_longitude)
+    photo_capture_mode = _form_default(photo_capture_mode)
+    image = _form_default(image)
+
     raw_text = raw_text.strip()
+    clean_title = title.strip()[:160] if title and title.strip() else None
     if len(raw_text) < 8:
         raise HTTPException(400, "Please describe the issue in a bit more detail.")
     if selected_category is not None and selected_category not in {
@@ -325,19 +356,22 @@ def create_complaint(
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
             raise HTTPException(400, "The supplied location coordinates are invalid.")
     elif not location_text:
-        location = extract_location(raw_text)
+        location = extract_location(f"{clean_title or ''} {raw_text}".strip())
         if not location.matched:
             raise HTTPException(
                 400,
                 "Location is required. Use 'Use my location', enter a place name, or mention a recognizable place in your report.",
             )
 
+    is_demo_scope = db.info.get("scope") == "guest_demo"
     complaint = models.Complaint(
         citizen_id=current_user.id,
+        title=clean_title,
         raw_text=raw_text,
         latitude=latitude,
         longitude=longitude,
         location_text_raw=location_text,
+        is_simulated=is_demo_scope,
     )
     db.add(complaint)
     db.flush()
@@ -347,6 +381,29 @@ def create_complaint(
         language_hint=language,
         selected_category=selected_category,
     )
+    issue = triage["issue"]
+    if is_demo_scope:
+        issue.is_simulated = True
+    if issue.responsibility_result is None:
+        try:
+            responsibility = assess_responsibility(
+                issue.latitude if issue.latitude is not None else latitude,
+                issue.longitude if issue.longitude is not None else longitude,
+                issue.category,
+                issue.location_text_raw or location_text,
+                demo=is_demo_scope,
+                description=f"{clean_title or ''} {raw_text}".strip(),
+            )
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(400, str(exc)) from exc
+        responsibility["misrouting_warning"] = bool(
+            responsibility.get("suggested_department")
+            and not responsibility_matches_department(
+                responsibility, issue.department
+            )
+        )
+        issue.responsibility_result = responsibility
     from ..notifications import add_notification
     add_notification(
         db,
@@ -434,6 +491,7 @@ def create_complaint(
         assigned_to=issue.assigned_to,
         assignment_source=issue.assignment_source,
         assignment_note=issue.assignment_note,
+        responsibility_result=issue.responsibility_result,
     )
 
 
@@ -444,7 +502,7 @@ def list_complaints(
     civic_issue_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(
-        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
+        require_roles(models.Role.ADMIN.value)
     ),
 ):
     query = db.query(models.Complaint).options(
@@ -474,6 +532,8 @@ def list_my_complaints(
             joinedload(models.Complaint.citizen),
             joinedload(models.Complaint.work_review),
             joinedload(models.Complaint.completion_evidence),
+            joinedload(models.Complaint.civic_issue).joinedload(models.CivicIssue.official_responses),
+            joinedload(models.Complaint.civic_issue).joinedload(models.CivicIssue.status_history),
         )
         .filter(models.Complaint.citizen_id == current_user.id)
         .order_by(models.Complaint.created_at.desc())
@@ -574,6 +634,11 @@ def verify_resolution(
     issue = complaint.civic_issue
     if not issue or issue.status != models.IssueStatus.AWAITING_VERIFICATION.value:
         raise HTTPException(400, "This complaint is not awaiting citizen verification.")
+    has_official_response = db.query(models.OfficialResponse.id).filter(
+        models.OfficialResponse.civic_issue_id == issue.id
+    ).first()
+    if not has_official_response:
+        raise HTTPException(400, "Wait for a Government/Admin response explaining the proposed resolution before verifying it.")
 
     old_status = issue.status
     issue.status = models.IssueStatus.RESOLVED.value
@@ -817,7 +882,7 @@ def upload_citizen_completion_evidence(
     admin_pending = False
     if best is None:
         evidence.verification_status = models.CompletionEvidenceStatus.PENDING_WORKER_EVIDENCE.value
-        evidence.verification_note = "Citizen evidence saved. Waiting for field-officer completion evidence."
+        evidence.verification_note = "Citizen evidence saved. Waiting for Government/Admin work evidence."
     else:
         _, worker, match = best
         evidence.matched_field_evidence_id = worker.id
@@ -871,14 +936,18 @@ def get_complaint(
             joinedload(models.Complaint.citizen),
             joinedload(models.Complaint.work_review),
             joinedload(models.Complaint.completion_evidence),
+            joinedload(models.Complaint.civic_issue).joinedload(models.CivicIssue.official_responses),
+            joinedload(models.Complaint.civic_issue).joinedload(models.CivicIssue.status_history),
         )
         .filter(models.Complaint.complaint_code == complaint_code)
         .first()
     )
     if not complaint:
         raise HTTPException(404, "Complaint not found")
-    if current_user.role not in {models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value} and complaint.citizen_id != current_user.id:
+    if current_user.role == models.Role.CITIZEN.value and complaint.citizen_id != current_user.id:
         raise HTTPException(403, "You can only view your own complaints")
+    if current_user.role not in {models.Role.CITIZEN.value, models.Role.ADMIN.value}:
+        raise HTTPException(403, "You do not have access to this complaint.")
     return complaint
 
 
@@ -887,7 +956,7 @@ def reanalyze_complaint(
     complaint_code: str,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(
-        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
+        require_roles(models.Role.ADMIN.value)
     ),
 ):
     complaint = db.query(models.Complaint).filter(models.Complaint.complaint_code == complaint_code).first()
@@ -912,7 +981,7 @@ def reanalyze_complaint(
             previous_value=previous_category,
             new_value=result.category,
             actor=current_user.name,
-            reason="Admin or field officer reanalyzed the complaint.",
+            reason="Government/Admin reanalyzed the complaint.",
         ))
     loc = extract_location(complaint.raw_text)
     if loc.matched:
@@ -930,7 +999,7 @@ def find_duplicates_endpoint(
     complaint_code: str,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(
-        require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value)
+        require_roles(models.Role.ADMIN.value)
     ),
 ):
     from ..ai.duplicate import find_duplicates

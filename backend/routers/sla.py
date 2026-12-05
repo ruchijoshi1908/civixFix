@@ -7,7 +7,7 @@ from ..security import require_roles
 router = APIRouter(prefix="/sla", tags=["sla"])
 
 @router.get("/summary")
-def sla_summary(db: Session = Depends(get_db), current_user: models.User = Depends(require_roles(models.Role.ADMIN.value, models.Role.FIELD_OFFICER.value))):
+def sla_summary(db: Session = Depends(get_db), current_user: models.User = Depends(require_roles(models.Role.ADMIN.value))):
     issues = db.query(models.CivicIssue).all()
     for issue in issues:
         if issue.sla_record: sla_utils.recompute_state(issue.sla_record)

@@ -23,7 +23,7 @@ function verificationLabel(status: CompletionEvidenceStatus) {
     case "needs_review":
       return "Needs admin review";
     case "pending_worker_evidence":
-      return "Waiting for worker completion evidence";
+      return "Waiting for Government/Admin work evidence";
     case "rejected":
       return "Evidence rejected · Case needs review";
     default:
@@ -36,6 +36,17 @@ function verificationStyle(status: CompletionEvidenceStatus) {
   if (status === "rejected") return "bg-red-50 text-red-700 border-red-100";
   if (status === "needs_review") return "bg-amber-50 text-amber-700 border-amber-100";
   return "bg-slate-50 text-slate-600 border-slate-200";
+}
+
+function authorityBadgeStyle(status?: string | null) {
+  const value = (status || "").toLowerCase();
+  if (value.includes("verified by administrator") || value === "verified") {
+    return "bg-emerald-50 text-emerald-700 border-emerald-200";
+  }
+  if (value.includes("probable")) {
+    return "bg-amber-50 text-amber-800 border-amber-200";
+  }
+  return "bg-slate-100 text-slate-700 border-slate-200";
 }
 
 function attachmentUrl(path: string) {
@@ -75,24 +86,40 @@ export default function MyComplaints() {
   const filtered = useMemo(
     () =>
       items.filter((item) => {
+        const currentStatus = item.civic_issue_status || item.status;
         const matchesFilter =
           filter === "all" ||
           (filter === "active"
-            ? item.status !== "resolved" && item.status !== "rejected"
-            : item.status === filter);
+            ? currentStatus !== "resolved" && currentStatus !== "rejected"
+            : filter === "verify"
+              ? currentStatus === "awaiting_verification"
+              : currentStatus === filter);
         const q = query.toLowerCase().trim();
-        const matchesQuery = !q ||
+        const matchesQuery =
+          !q ||
           item.complaint_code.toLowerCase().includes(q) ||
+          (item.title ?? "").toLowerCase().includes(q) ||
           item.raw_text.toLowerCase().includes(q) ||
+          (item.responsible_authority ?? "").toLowerCase().includes(q) ||
           (item.location_text_raw ?? "").toLowerCase().includes(q);
         return matchesFilter && matchesQuery;
       }),
     [items, filter, query],
   );
 
-  const active = items.filter((item) => item.status !== "resolved" && item.status !== "rejected").length;
-  const resolved = items.filter((item) => item.status === "resolved").length;
-  const reviewPending = items.filter((item) => item.status === "resolved" && !item.review).length;
+  const active = items.filter((item) => {
+    const s = item.civic_issue_status || item.status;
+    return s !== "resolved" && s !== "rejected";
+  }).length;
+  const awaitingVerification = items.filter(
+    (item) => (item.civic_issue_status || item.status) === "awaiting_verification",
+  ).length;
+  const resolved = items.filter(
+    (item) => (item.civic_issue_status || item.status) === "resolved",
+  ).length;
+  const reviewPending = items.filter(
+    (item) => (item.civic_issue_status || item.status) === "resolved" && !item.review,
+  ).length;
 
   const submitReview = async (complaint: Complaint) => {
     const rating = ratingDraft[complaint.id] ?? 0;
@@ -140,9 +167,9 @@ export default function MyComplaints() {
       <section className="citizen-shell citizen-page-section">
         <div className="page-heading-row">
           <div>
-            <div className="section-kicker">{t("complaints.kicker")}</div>
+            <div className="section-kicker">Citizen Dashboard</div>
             <h1>{t("complaints.title")}</h1>
-            <p>{t("complaints.subtitle")}</p>
+            <p>View your reported complaints, current status, responsible authority, latest Admin update, and resolved cases.</p>
           </div>
           <Link to="/report" className="citizen-primary-btn">{t("complaints.another")} →</Link>
         </div>
@@ -150,8 +177,15 @@ export default function MyComplaints() {
         <div className="citizen-stats">
           <div><span>{t("complaints.total")}</span><strong>{items.length}</strong></div>
           <div><span>{t("complaints.active")}</span><strong className="text-brand">{active}</strong></div>
+          <div><span>Awaiting confirmation</span><strong className="text-amber-700">{awaitingVerification}</strong></div>
           <div><span>{t("complaints.resolved")}</span><strong className="text-green">{resolved}</strong></div>
         </div>
+
+        {awaitingVerification > 0 && (
+          <div className="citizen-alert mb-5" role="status">
+            <strong>{awaitingVerification} resolution report{awaitingVerification === 1 ? "" : "s"} awaiting your confirmation.</strong> Open the complaint to review Admin evidence and confirm whether the issue is resolved.
+          </div>
+        )}
 
         {reviewPending > 0 && (
           <div className="citizen-alert mb-5" role="status">
@@ -162,7 +196,12 @@ export default function MyComplaints() {
         <div className="complaint-toolbar">
           <input className="input-ui" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("complaints.search")} />
           <div className="filter-tabs">
-            {[["all", t("complaints.all")], ["active", t("complaints.activeTab")], ["resolved", t("complaints.resolvedTab")]].map(([value, label]) => (
+            {[
+              ["all", t("complaints.all")],
+              ["active", t("complaints.activeTab")],
+              ["verify", `Verify (${awaitingVerification})`],
+              ["resolved", t("complaints.resolvedTab")],
+            ].map(([value, label]) => (
               <button key={value} type="button" className={filter === value ? "active" : ""} onClick={() => setFilter(value)}>{label}</button>
             ))}
           </div>
@@ -175,26 +214,77 @@ export default function MyComplaints() {
         ) : filtered.length ? (
           <div className="complaint-list">
             {filtered.map((complaint) => {
+              const currentStatus = complaint.civic_issue_status || complaint.status;
               const completion = complaint.completion_evidence?.[0];
-              const canCapture = complaint.status !== "rejected" && !completion;
+              const canCapture = currentStatus !== "rejected" && !completion;
               const isCameraOpen = cameraComplaintId === complaint.id;
               return (
                 <div key={complaint.id} className="complaint-row block">
-                  <Link to={`/track/${complaint.complaint_code}`} className="grid md:grid-cols-[150px_1fr] gap-5">
-                    <div className="complaint-code">{complaint.complaint_code}</div>
+                  <Link to={`/track/${complaint.complaint_code}`} className="grid md:grid-cols-[170px_1fr] gap-5">
+                    <div>
+                      <div className="complaint-code">{complaint.complaint_code}</div>
+                      {(complaint.is_simulated || complaint.responsibility_simulated) && (
+                        <span className="mt-2 inline-block rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                          Simulated demo
+                        </span>
+                      )}
+                    </div>
                     <div className="complaint-content">
                       <div className="complaint-title-row">
-                        <h2>{complaint.raw_text}</h2>
-                        <span className={`status-pill ${statusStyle(complaint.status)}`}>{statusLabel(complaint.status)}</span>
+                        <div>
+                          <h2>{complaint.title || complaint.raw_text}</h2>
+                          {complaint.title && (
+                            <p className="mt-1 text-sm text-slate-600 line-clamp-2">{complaint.raw_text}</p>
+                          )}
+                        </div>
+                        <span className={`status-pill ${statusStyle(currentStatus)}`}>{statusLabel(currentStatus)}</span>
                       </div>
+
                       <div className="complaint-meta">
                         <span>{categoryLabel(complaint.category) || t("complaints.pending")}</span>
                         <span>{complaint.location_text_raw ?? t("complaints.locationRecorded")}</span>
                         <span>{new Date(complaint.created_at).toLocaleDateString()}</span>
                       </div>
-                      <div className="complaint-bottom">
-                        <span>{complaint.attachments?.length ?? 0} live photo{(complaint.attachments?.length ?? 0) === 1 ? "" : "s"}</span>
-                        <strong>{t("complaints.open")} →</strong>
+
+                      <div className="mt-3 grid sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+                        <div>
+                          <span className="block uppercase tracking-wider text-[10px] font-bold text-slate-400">
+                            Responsible authority
+                          </span>
+                          <strong className="text-slate-800 block mt-0.5">
+                            {complaint.responsible_authority ?? "Awaiting review"}
+                          </strong>
+                          {complaint.responsible_department && (
+                            <span className="text-slate-500 block">{complaint.responsible_department}</span>
+                          )}
+                          <span className={`mt-1.5 inline-block rounded-full border px-2 py-0.5 text-[10px] font-semibold ${authorityBadgeStyle(complaint.responsibility_verification_status)}`}>
+                            {complaint.responsibility_verification_status ?? "Awaiting review"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block uppercase tracking-wider text-[10px] font-bold text-slate-400">
+                            Latest update
+                          </span>
+                          <p className="text-slate-700 mt-0.5 line-clamp-2">
+                            {complaint.latest_update ?? "Submitted for Admin review."}
+                          </p>
+                          {complaint.latest_update_at && (
+                            <time className="text-slate-400 block mt-1">
+                              {new Date(complaint.latest_update_at).toLocaleString()}
+                            </time>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="complaint-bottom mt-3">
+                        <span>{complaint.attachments?.length ?? 0} photo{(complaint.attachments?.length ?? 0) === 1 ? "" : "s"}</span>
+                        <strong>
+                          {currentStatus === "awaiting_verification"
+                            ? "Review resolution & confirm →"
+                            : currentStatus === "resolved"
+                              ? "View resolution report →"
+                              : `${t("complaints.open")} →`}
+                        </strong>
                       </div>
                     </div>
                   </Link>
@@ -212,19 +302,19 @@ export default function MyComplaints() {
                         <div className="grid sm:grid-cols-3 gap-3 mt-4 text-xs">
                           <div><span className="block opacity-60">Visual similarity</span><strong>{completion.visual_similarity == null ? "—" : `${Math.round(completion.visual_similarity * 100)}%`}</strong></div>
                           <div><span className="block opacity-60">Location distance</span><strong>{completion.location_distance_meters == null ? "—" : `${Math.round(completion.location_distance_meters)} m`}</strong></div>
-                          <div><span className="block opacity-60">Worker evidence</span><strong>{completion.matched_field_evidence_id ? "Matched" : "Waiting"}</strong></div>
+                          <div><span className="block opacity-60">Admin evidence</span><strong>{completion.matched_field_evidence_id ? "Matched" : "Waiting"}</strong></div>
                         </div>
                         {completion.verification_note && <p className="text-xs mt-3 opacity-80">{completion.verification_note}</p>}
                         <img src={attachmentUrl(completion.file_path)} alt="Citizen live after-work evidence" className="mt-4 w-full max-h-56 object-cover rounded-xl border border-black/5" />
                       </div>
                     )}
 
-                    {canCapture && (complaint.status === "in_progress" || complaint.status === "resolved") && (
+                    {canCapture && (currentStatus === "in_progress" || currentStatus === "resolved" || currentStatus === "awaiting_verification") && (
                       <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-4 mb-4">
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div>
                             <div className="text-xs uppercase tracking-widest text-slate-500 font-bold">Optional after-work confirmation</div>
-                            <p className="text-sm text-slate-500 mt-1">Capture the same location after the work is done. CivicFix compares your fresh camera evidence with the field worker's evidence and GPS.</p>
+                            <p className="text-sm text-slate-500 mt-1">Capture the same location after the work is done. CivicFix compares your fresh camera evidence with Government/Admin work evidence and GPS.</p>
                           </div>
                           <span className="tag bg-slate-100 text-slate-600">Optional</span>
                         </div>
@@ -246,7 +336,7 @@ export default function MyComplaints() {
                       </div>
                     )}
 
-                    {complaint.status === "resolved" && (
+                    {currentStatus === "resolved" && (
                       complaint.review ? (
                         <div className="rounded-2xl bg-emerald-50 border border-emerald-100 p-4">
                           <div className="text-xs uppercase tracking-widest text-emerald-700 font-bold">Your review</div>

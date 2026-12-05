@@ -1,21 +1,18 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import PageFrame from "../components/common/PageFrame";
 import { useAuth } from "../auth";
 import { api } from "../api";
-import type { Complaint } from "../types";
-
-const ROLE_PATHS = [
-  { role: "Citizen demo", path: "/report", copy: "Create a fictional report and follow its status." },
-  { role: "Authority demo", path: "/admin", copy: "Review reports, assign work, and inspect live demo metrics." },
-  { role: "Field officer demo", path: "/field-officer", copy: "Accept assigned work, add notes and evidence, then submit it for review." },
-];
+import type { CivicIssueSummary, Complaint } from "../types";
 
 export default function DemoHome() {
   const { user, loading, demo, startDemo } = useAuth();
+  const navigate = useNavigate();
   const [error, setError] = useState("");
+  const [busyRole, setBusyRole] = useState<"" | "citizen" | "admin">("");
   const [complaints, setComplaints] = useState<Complaint[]>([]);
-  const [loadingComplaints, setLoadingComplaints] = useState(false);
+  const [adminIssues, setAdminIssues] = useState<CivicIssueSummary[]>([]);
+  const [loadingList, setLoadingList] = useState(false);
 
   useEffect(() => {
     if (loading || demo) return;
@@ -26,15 +23,49 @@ export default function DemoHome() {
   }, [loading, demo, startDemo]);
 
   useEffect(() => {
-    if (!demo || user?.role !== "citizen") return;
+    if (!demo || !user) return;
     let active = true;
-    setLoadingComplaints(true);
-    api.getMyComplaints()
-      .then((items) => active && setComplaints(items))
-      .catch((reason) => active && setError(reason instanceof Error ? reason.message : "Could not load demo complaints."))
-      .finally(() => active && setLoadingComplaints(false));
+    setLoadingList(true);
+    if (user.role === "citizen") {
+      api.getMyComplaints()
+        .then((items) => {
+          if (active) {
+            setComplaints(items);
+            setAdminIssues([]);
+          }
+        })
+        .catch((reason) => active && setError(reason instanceof Error ? reason.message : "Could not load demo complaints."))
+        .finally(() => active && setLoadingList(false));
+    } else if (user.role === "admin") {
+      api.listCivicIssues()
+        .then((items) => {
+          if (active) {
+            setAdminIssues(items);
+            setComplaints([]);
+          }
+        })
+        .catch((reason) => active && setError(reason instanceof Error ? reason.message : "Could not load demo issues."))
+        .finally(() => active && setLoadingList(false));
+    } else {
+      setLoadingList(false);
+    }
     return () => { active = false; };
   }, [demo, user?.id, user?.role]);
+
+  const openDashboard = async (role: "citizen" | "admin", targetPath: string) => {
+    setBusyRole(role);
+    setError("");
+    try {
+      if (user?.role !== role || !demo) {
+        await startDemo(role);
+      }
+      navigate(targetPath);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to switch demo dashboard.");
+    } finally {
+      setBusyRole("");
+    }
+  };
 
   const retry = () => {
     setError("");
@@ -47,9 +78,12 @@ export default function DemoHome() {
     <PageFrame>
       <section className="citizen-shell citizen-page-section demo-home">
         <div className="demo-home-heading">
-          <div className="section-kicker">CivicFix · interactive sandbox</div>
-          <h1>Explore the full service journey</h1>
-          <p>Try the complete service journey with fictional data. Changes are shared across roles and isolated from live CivicFix records.</p>
+          <div className="section-kicker">CivicFix · Bengaluru Two-Dashboard Sandbox</div>
+          <h1>Interactive Bengaluru Demo</h1>
+          <p>
+            CivicFix has strictly two user-facing dashboards: Citizen Dashboard and Government / Admin Dashboard.
+            Both share the same simulated Bengaluru complaint dataset, isolated from live records.
+          </p>
         </div>
 
         {error && (
@@ -59,49 +93,107 @@ export default function DemoHome() {
           </div>
         )}
 
-        {!demo && (loading || !error) && <div className="card-soft p-5" role="status">Preparing the isolated demo…</div>}
+        {!demo && (loading || !error) && <div className="card-soft p-5" role="status">Preparing the isolated Bengaluru demo…</div>}
 
         {demo && (
           <>
-            <section className="demo-guided-steps" aria-label="Guided demo workflow">
-              <h2>Try the shared workflow</h2>
+            <section className="demo-guided-steps" aria-label="Citizen dashboard workflow">
+              <h2>1. Citizen Dashboard</h2>
               <ol>
-                <li><span>1</span><strong>Create a report</strong><small>Use the Citizen demo to describe a problem and choose a location.</small></li>
-                <li><span>2</span><strong>Assign the work</strong><small>Switch to Authority demo and assign the new report to an officer.</small></li>
-                <li><span>3</span><strong>Complete the task</strong><small>In Field officer demo, update the status and submit evidence.</small></li>
-                <li><span>4</span><strong>Verify the result</strong><small>Return to Citizen demo to review and confirm the resolution.</small></li>
+                <li><span>1</span><strong>Report an issue</strong><small>Submit title, description, category (with AI suggestion/correction), Bengaluru location, and photo.</small></li>
+                <li><span>2</span><strong>View your dashboard</strong><small>See your reported complaints, current status, responsible authority, and latest update.</small></li>
+                <li><span>3</span><strong>Track & verify</strong><small>Follow the full status timeline, view Admin resolution report & evidence, and confirm or dispute resolution.</small></li>
               </ol>
-              <Link to="/report" className="btn-primary inline-flex mt-4">Start with a report</Link>
+              <div className="flex flex-wrap gap-3 mt-4">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={busyRole !== ""}
+                  onClick={() => void openDashboard("citizen", "/complaints")}
+                >
+                  {busyRole === "citizen" ? "Opening…" : "Open Citizen Dashboard"}
+                </button>
+                <button
+                  type="button"
+                  className="citizen-outline-btn"
+                  disabled={busyRole !== ""}
+                  onClick={() => void openDashboard("citizen", "/report")}
+                >
+                  Report a simulated Bengaluru issue
+                </button>
+              </div>
             </section>
-            <div className="demo-role-grid">
-              {ROLE_PATHS.map((item) => (
-                <article className="demo-role-card" key={item.role}>
-                  <span>{item.role}</span>
-                  <p>{item.copy}</p>
-                  <Link className="btn-primary inline-flex mt-3" to={item.path}>Open experience</Link>
-                </article>
-              ))}
-            </div>
+
+            <section className="demo-guided-steps" aria-label="Government and admin dashboard workflow">
+              <h2>2. Government / Admin Dashboard</h2>
+              <ol>
+                <li><span>1</span><strong>Review all complaints</strong><small>Filter Bengaluru complaints by category, location, status, priority, and responsible authority.</small></li>
+                <li><span>2</span><strong>AI Responsibility Intelligence</strong><small>Inspect BBMP, BWSSB, BESCOM, NHAI, BMRCL, and other authority matches with sources, then confirm or override.</small></li>
+                <li><span>3</span><strong>Manage full resolution</strong><small>Assign internal staff or contractors, update status, upload completion evidence, and send a resolution report to the citizen.</small></li>
+              </ol>
+              <button
+                type="button"
+                className="btn-primary inline-flex mt-4"
+                disabled={busyRole !== ""}
+                onClick={() => void openDashboard("admin", "/admin")}
+              >
+                {busyRole === "admin" ? "Opening…" : "Open Government / Admin Dashboard"}
+              </button>
+            </section>
+
             <section className="demo-sample-list">
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <div className="section-kicker">Shared sample data</div>
-                  <h2>Your demo complaints</h2>
+                  <div className="section-kicker">Shared simulated Bengaluru dataset</div>
+                  <h2>{user?.role === "admin" ? "Incoming simulated Bengaluru cases" : "Your simulated Bengaluru complaints"}</h2>
                 </div>
-                <Link to="/report" className="btn-primary">Create a demo complaint</Link>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={busyRole !== ""}
+                  onClick={() => void openDashboard("citizen", "/report")}
+                >
+                  Create a simulated complaint
+                </button>
               </div>
-              {loadingComplaints ? (
-                <p className="mt-4 text-sm text-slate-500">Loading demo complaints…</p>
+              {loadingList ? (
+                <p className="mt-4 text-sm text-slate-500">Loading simulated Bengaluru complaints…</p>
+              ) : user?.role === "admin" ? (
+                adminIssues.length ? (
+                  <div className="mt-4 divide-y divide-slate-200">
+                    {adminIssues.slice(0, 6).map((issue) => (
+                      <button
+                        type="button"
+                        className="demo-complaint-row w-full text-left"
+                        key={issue.id}
+                        onClick={() => void openDashboard("admin", "/admin")}
+                      >
+                        <span>
+                          <strong>{issue.issue_code} · SIMULATED</strong>
+                          <small>{issue.representative_text} ({issue.location_text_raw ?? "Bengaluru"})</small>
+                        </span>
+                        <span className="demo-complaint-status">{issue.status.replaceAll("_", " ")}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-4 text-sm text-slate-500">No simulated complaints yet.</p>
+                )
               ) : complaints.length ? (
                 <div className="mt-4 divide-y divide-slate-200">
-                  {complaints.slice(0, 5).map((complaint) => (
-                    <Link className="demo-complaint-row" key={complaint.id} to={`/track/${complaint.complaint_code}`}>
+                  {complaints.slice(0, 6).map((complaint) => (
+                    <button
+                      type="button"
+                      className="demo-complaint-row w-full text-left"
+                      key={complaint.id}
+                      onClick={() => void openDashboard("citizen", `/track/${complaint.complaint_code}`)}
+                    >
                       <span>
-                        <strong>{complaint.complaint_code}</strong>
-                        <small>{complaint.raw_text}</small>
+                        <strong>{complaint.complaint_code} · SIMULATED</strong>
+                        <small>{complaint.title || complaint.raw_text}</small>
                       </span>
                       <span className="demo-complaint-status">{complaint.status.replaceAll("_", " ")}</span>
-                    </Link>
+                    </button>
                   ))}
                 </div>
               ) : (

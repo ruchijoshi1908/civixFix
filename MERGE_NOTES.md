@@ -1,48 +1,21 @@
-# CivicFix Merge Notes — Multilingual + Field Officer + Resolution Evidence
+# CivicFix workflow notes
 
-This release merges the teammate's field-officer/review phase into the existing multilingual CivicFix phase without replacing the newer citizen portal, multilingual classifier, or admin console.
+CivicFix exposes exactly two user-facing roles:
 
-## Preserved from the existing phase
+- **Citizen** — report issues, review/correct AI categorization, track own complaints, view official responses and evidence, and verify or dispute resolution.
+- **Government/Admin** — manage the complete complaint lifecycle from one dashboard, including classification review, responsibility decisions, internal staff assignment, status, evidence, and official responses.
 
-- Multilingual citizen UI and voice intake.
-- Browser speech recognition with Indian-language locales.
-- Language detection and native-script civic classification.
-- English TF-IDF + Multinomial Naive Bayes classifier.
-- Multilingual character n-gram TF-IDF + Multinomial Naive Bayes classifier.
-- Civic lexicon/canonicalization layer.
-- Location extraction and device GPS.
-- Image relevance validation.
-- Duplicate detection with category + 250 m + text similarity.
-- Explainable 100-point priority scoring.
-- SLA tracking and admin map/operations console.
-- Citizen OTP authentication.
+Internal personnel remain non-authenticating assignment records. There is no separate field-personnel login, portal, demo persona or dashboard.
 
-## Merged from teammate phase
+## Preserved capabilities
 
-- Third authenticated role: `field_officer` / Service Officer.
-- Five canonical service departments and category-to-department routing.
-- Field officer queue, start-work flow and geotagged completion evidence.
-- 1–5 star citizen rating and optional written review.
-- Admin-visible citizen feedback.
+- Multilingual citizen interface, voice input and native-script classification.
+- Category correction, duplicate detection and explainable priority scoring.
+- Location capture/manual selection and Civic Responsibility Intelligence confidence handling.
+- Isolated shared Citizen/Admin guest demo data.
+- Admin responsibility confirmation/override audit history.
+- Citizen resolution verification/dispute and resolution evidence matching.
 
-## Added on top of both phases
+## Evidence and privacy
 
-- Optional citizen after-work photo.
-- Citizen GPS capture for the after-work photo.
-- Worker/citizen evidence pairing.
-- Lightweight OpenCV evidence consistency scoring:
-  - ORB feature matching
-  - HSV histogram similarity
-  - grayscale structure similarity
-  - Haversine distance
-- Evidence states: pending worker evidence, verified, needs review, admin confirmed, rejected.
-- Auto-transition to `RESOLVED` only when the evidence pair meets the configured visual/location consistency thresholds.
-- Admin confirmation/rejection controls with an auditable status history.
-- Rejection of an auto-verified resolution returns the issue to `IN_PROGRESS` for review.
-- Initial complaint-photo GPS metadata (`latitude`, `longitude`, `capture_mode`).
-- Legacy database compatibility migration for new attachment metadata and auth columns.
-- Canonical department assignment immediately at issue creation, not only at startup.
-
-## Evidence principle
-
-The image comparison is an evidence-consistency signal, not forensic proof. It combines visual and geographic consistency so the admin can inspect the two photos and the supporting metrics before final confirmation.
+Admin work evidence and optional citizen after-work evidence are stored separately. Image/location comparison is a decision-support signal, not forensic proof. Internal Admin notes and responsibility audit details are not exposed in citizen complaint responses; citizen-facing updates use the official-response record.

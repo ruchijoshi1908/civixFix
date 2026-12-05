@@ -11,7 +11,6 @@ export default function Home() {
   const { t, categoryLabel, statusLabel } = useLanguage();
   const citizen = user?.role === "citizen";
   const admin = user?.role === "admin";
-  const officer = user?.role === "field_officer";
   const [recent, setRecent] = useState<Complaint[]>([]);
   const [recentLoading, setRecentLoading] = useState(false);
   const [recentError, setRecentError] = useState("");
@@ -43,8 +42,8 @@ export default function Home() {
     return () => { active = false; };
   }, [citizen, user?.id]);
 
-  const primaryPath = admin ? "/admin" : officer ? "/field-officer" : citizen ? "/report" : "/login";
-  const primaryLabel = admin ? "Open authority dashboard" : officer ? "View assigned tasks" : t("home.report");
+  const primaryPath = admin ? "/admin" : citizen ? "/report" : "/login";
+  const primaryLabel = admin ? "Open Government / Admin dashboard" : t("home.report");
   const trackingPath = citizen ? "/track" : "/login";
 
   return (

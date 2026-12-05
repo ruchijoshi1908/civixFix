@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef } from "react";
 import type { MapPoint, PriorityBand } from "../../types";
 import { PRIORITY_COLORS, CATEGORY_LABELS, STATUS_LABELS } from "../../types";
 
-const CENTER: [number, number] = [18.5205, 73.849];
+const CENTER: [number, number] = [12.9716, 77.5946];
 const IMPACT_RADIUS_METERS = 250;
 
 function distanceMeters(lat1:number, lon1:number, lat2:number, lon2:number) {

@@ -29,7 +29,7 @@ def short_id(prefix: str) -> str:
 class Role(str, enum.Enum):
     CITIZEN = "citizen"
     ADMIN = "admin"
-    FIELD_OFFICER = "field_officer"
+    INTERNAL_STAFF = "internal_staff"
 
 
 class IssueCategory(str, enum.Enum):
@@ -146,12 +146,14 @@ class CivicIssue(Base):
     assignment_source = Column(String, nullable=True)
     assignment_note = Column(Text, nullable=True)
     complaint_count = Column(Integer, default=1)
+    is_simulated = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=_now)
     updated_at = Column(DateTime, default=_now, onupdate=_now)
     resolved_at = Column(DateTime, nullable=True)
     escalation_level = Column(Integer, default=0, nullable=False)
     escalated_at = Column(DateTime, nullable=True)
     escalation_reason = Column(Text, nullable=True)
+    responsibility_result = Column(JSON, nullable=True)
     location = relationship("Location", back_populates="civic_issues")
     complaints = relationship("Complaint", back_populates="civic_issue")
     status_history = relationship(
@@ -162,6 +164,16 @@ class CivicIssue(Base):
     activity_records = relationship(
         "ActivityRecord",
         cascade="all, delete-orphan",
+    )
+    official_responses = relationship(
+        "OfficialResponse",
+        cascade="all, delete-orphan",
+        order_by="OfficialResponse.created_at",
+    )
+    responsibility_audit = relationship(
+        "ResponsibilityDecisionAudit",
+        cascade="all, delete-orphan",
+        order_by="ResponsibilityDecisionAudit.created_at",
     )
     sla_record = relationship(
         "SLARecord",
@@ -201,6 +213,7 @@ class Complaint(Base):
     id = Column(Integer, primary_key=True)
     complaint_code = Column(String, unique=True, default=lambda: short_id("CF"))
     citizen_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    title = Column(String, nullable=True)
     raw_text = Column(Text, nullable=False)
     category = Column(String, nullable=True)
     category_confidence = Column(Float, nullable=True)
@@ -219,6 +232,7 @@ class Complaint(Base):
     ai_reviewed_by = Column(String, nullable=True)
     ai_reviewed_at = Column(DateTime, nullable=True)
     category_correction = Column(String, nullable=True)
+    is_simulated = Column(Boolean, default=False, nullable=False)
     civic_issue_id = Column(Integer, ForeignKey("civic_issues.id"), nullable=True)
     status = Column(String, default=ComplaintStatus.SUBMITTED.value)
     created_at = Column(DateTime, default=_now)
@@ -258,6 +272,75 @@ class Complaint(Base):
     @property
     def review(self):
         return self.work_review
+
+    @property
+    def civic_issue_status(self):
+        return self.civic_issue.status if self.civic_issue is not None else self.status
+
+    @property
+    def responsible_authority(self):
+        issue = self.civic_issue
+        if issue is None or not isinstance(issue.responsibility_result, dict):
+            return None
+        res = issue.responsibility_result
+        return (
+            res.get("responsible_organization")
+            or res.get("authority")
+            or res.get("suggested_authority")
+        )
+
+    @property
+    def responsible_department(self):
+        issue = self.civic_issue
+        if issue is None:
+            return None
+        if isinstance(issue.responsibility_result, dict):
+            dept = (
+                issue.responsibility_result.get("department")
+                or issue.responsibility_result.get("suggested_department")
+            )
+            if dept:
+                return dept
+        return issue.department
+
+    @property
+    def responsibility_verification_status(self):
+        issue = self.civic_issue
+        if issue is None or not isinstance(issue.responsibility_result, dict):
+            return None
+        return issue.responsibility_result.get("verification_status")
+
+    @property
+    def responsibility_simulated(self):
+        issue = self.civic_issue
+        if issue is None or not isinstance(issue.responsibility_result, dict):
+            return bool(self.is_simulated)
+        return bool(issue.responsibility_result.get("simulated") or self.is_simulated)
+
+    @property
+    def latest_update(self):
+        issue = self.civic_issue
+        if issue is None:
+            return None
+        if issue.official_responses:
+            return issue.official_responses[-1].message
+        if issue.status_history:
+            ordered = sorted(issue.status_history, key=lambda h: h.changed_at)
+            latest = ordered[-1]
+            return f"Status: {latest.to_status.replace('_', ' ')}"
+        return None
+
+    @property
+    def latest_update_at(self):
+        issue = self.civic_issue
+        if issue is None:
+            return None
+        if issue.official_responses:
+            return issue.official_responses[-1].created_at
+        if issue.status_history:
+            ordered = sorted(issue.status_history, key=lambda h: h.changed_at)
+            return ordered[-1].changed_at
+        return None
 
 
 class Attachment(Base):
@@ -351,6 +434,34 @@ class ActivityRecord(Base):
     actor = Column(String, nullable=False)
     reason = Column(Text, nullable=True)
     created_at = Column(DateTime, default=_now)
+
+
+class OfficialResponse(Base):
+    __tablename__ = "official_responses"
+    id = Column(Integer, primary_key=True)
+    civic_issue_id = Column(Integer, ForeignKey("civic_issues.id"), nullable=False)
+    author = Column(String, nullable=False)
+    message = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=_now)
+    civic_issue = relationship("CivicIssue", back_populates="official_responses")
+
+
+class ResponsibilityDecisionAudit(Base):
+    __tablename__ = "responsibility_decision_audits"
+    id = Column(Integer, primary_key=True)
+    civic_issue_id = Column(Integer, ForeignKey("civic_issues.id"), nullable=False)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    actor = Column(String, nullable=False)
+    decision = Column(String, nullable=False)
+    previous_authority = Column(String, nullable=True)
+    authority = Column(String, nullable=False)
+    previous_department = Column(String, nullable=True)
+    department = Column(String, nullable=False)
+    reason = Column(Text, nullable=False)
+    previous_result = Column(JSON, nullable=True)
+    new_result = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=_now)
+    civic_issue = relationship("CivicIssue", back_populates="responsibility_audit")
 
 
 class SLARecord(Base):

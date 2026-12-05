@@ -1,4 +1,4 @@
-"""Capacity-aware field-worker routing for CivicFix."""
+"""Capacity-aware internal staff assignment for CivicFix."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def refresh_worker_status(db: Session, worker: models.User) -> int:
 def list_workers(db: Session, category: Optional[str] = None) -> list[models.User]:
     query = (
         db.query(models.User)
-        .filter(models.User.role == models.Role.FIELD_OFFICER.value)
+        .filter(models.User.role == models.Role.INTERNAL_STAFF.value)
         .filter(models.User.is_active.is_(True))
     )
     if category:
@@ -85,11 +85,11 @@ def list_workers(db: Session, category: Optional[str] = None) -> list[models.Use
 
 def choose_worker(db: Session, category: str) -> tuple[Optional[models.User], str]:
     if not is_routable_category(category):
-        return None, "This category does not have an automated field-worker unit."
+        return None, "This category does not have an automated internal staff unit."
 
     workers = list_workers(db, category)
     if not workers:
-        return None, "No active worker account is provisioned for this category."
+        return None, "No active internal staff record is configured for this category."
 
     scored: list[tuple[int, int, datetime, models.User]] = []
     for worker in workers:
@@ -127,7 +127,7 @@ def assign_issue_to_worker(
     if issue.assigned_to:
         assigned = (
             db.query(models.User)
-            .filter(models.User.role == models.Role.FIELD_OFFICER.value)
+            .filter(models.User.role == models.Role.INTERNAL_STAFF.value)
             .filter(
                 or_(
                     models.User.name == issue.assigned_to,
@@ -234,6 +234,6 @@ def fill_queue_for_category(db: Session, category: str) -> int:
 
 def refresh_all_worker_statuses(db: Session) -> None:
     for worker in db.query(models.User).filter(
-        models.User.role == models.Role.FIELD_OFFICER.value
+        models.User.role == models.Role.INTERNAL_STAFF.value
     ).all():
         refresh_worker_status(db, worker)

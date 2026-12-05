@@ -1,8 +1,8 @@
 """Canonical service routing for CivicFix.
 
-Every model-supported civic category has its own service unit.  The field-worker
-accounts are provisioned two per category so the router can automatically choose
-an available worker without mixing service areas.
+Every model-supported civic category has its own service unit. Internal staff
+records are provisioned two per category so Admin can assign a person without
+mixing service areas.
 """
 
 CATEGORY_DEPARTMENT = {

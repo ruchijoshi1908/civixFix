@@ -100,6 +100,7 @@ export default function PageFrame({
   }, [user]);
 
   const citizen = user?.role === "citizen";
+  const admin = user?.role === "admin";
   const is = (path: string) =>
     location.pathname === path ||
     (path !== "/" && location.pathname.startsWith(`${path}/`));
@@ -191,32 +192,45 @@ export default function PageFrame({
                   {t("nav.home")}
                 </Link>
 
-                <Link
-                  className={is("/report") ? "active" : ""}
-                  to={citizenPath}
-                  onClick={() => setMobileMenuOpen(false)}
-                >
-                  <Icon name="report" />
-                  {t("nav.report")}
-                </Link>
+                {admin ? (
+                  <Link
+                    className={is("/admin") ? "active" : ""}
+                    to="/admin"
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <Icon name="list" />
+                    Government / Admin Dashboard
+                  </Link>
+                ) : (
+                  <>
+                    <Link
+                      className={is("/report") ? "active" : ""}
+                      to={citizenPath}
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      <Icon name="report" />
+                      {t("nav.report")}
+                    </Link>
 
-                <Link
-                  className={is("/complaints") ? "active" : ""}
-                  to={complaintsPath}
-                  onClick={() => setMobileMenuOpen(false)}
-                >
-                  <Icon name="list" />
-                  {t("nav.complaints")}
-                </Link>
+                    <Link
+                      className={is("/complaints") ? "active" : ""}
+                      to={complaintsPath}
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      <Icon name="list" />
+                      {t("nav.complaints")}
+                    </Link>
 
-                <Link
-                  className={is("/track") ? "active" : ""}
-                  to={citizen ? "/track" : "/login"}
-                  onClick={() => setMobileMenuOpen(false)}
-                >
-                  <Icon name="list" />
-                  {t("nav.track")}
-                </Link>
+                    <Link
+                      className={is("/track") ? "active" : ""}
+                      to={citizen ? "/track" : "/login"}
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      <Icon name="list" />
+                      {t("nav.track")}
+                    </Link>
+                  </>
+                )}
                 <a href="/#how-it-works" onClick={(event) => {
                   if (location.pathname === "/") {
                     setMobileMenuOpen(false);

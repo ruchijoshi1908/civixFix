@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from backend import models, notifications
 from backend.database import Base
 from backend.routers import complaints, dashboard
+from backend.main import app
 
 
 class ReleaseReadinessTests(unittest.TestCase):
@@ -25,6 +26,12 @@ class ReleaseReadinessTests(unittest.TestCase):
     def tearDown(self):
         self.session.close()
         self.engine.dispose()
+
+    def test_no_field_personnel_routes_are_registered(self):
+        paths = {route.path for route in app.routes}
+        self.assertFalse(any(path.startswith("/field-officer") for path in paths))
+        self.assertIn("/civic-issues/{issue_id}/work-evidence", paths)
+        self.assertIn("/civic-issues/{issue_id}/official-responses", paths)
 
     def test_notification_creation_read_and_ownership(self):
         citizen = models.User(name="Citizen", role=models.Role.CITIZEN.value)
@@ -161,6 +168,14 @@ class ReleaseReadinessTests(unittest.TestCase):
 
         self.assertEqual(response.complaint.location_text_raw, "Cedar Park")
         self.assertEqual(response.complaint.attachments, [])
+        self.assertEqual(
+            response.responsibility_result["status"],
+            "insufficient_location_data",
+        )
+        self.assertEqual(
+            self.session.query(models.CivicIssue).one().responsibility_result["status"],
+            "insufficient_location_data",
+        )
         self.assertEqual(
             self.session.query(models.Attachment).count(),
             0,
